@@ -48,7 +48,16 @@ import java.util.List;
  *                                                  this player's permission nodes that start with
  *                                                  "oxide", in PermissionsEx's order; the whole
  *                                                  list, sent once welcomed and whenever it changes
+ *   VOICE_CONFIG  0x30  S→C  u8 version, u8 flags, u16 range, i32 maxBitrate, u8 frameMillis
+ *                                                  whether this server has voice chat, whether this
+ *                                                  player may speak, how far voices carry (0: the
+ *                                                  whole world), the most bits a second a voice may
+ *                                                  use; sent once welcomed and whenever it changes
+ *   VOICE_STATE   0x31  C→S  u8 flags              whether the player has voice chat on and so is
+ *                                                  sent the others' voices; sent as it changes
  * </pre>
+ *
+ * Voice itself does not travel on this stream: see {@link VoiceProtocol}.
  *
  * Status flags: bit 0 ({@link #FLAG_CLASSIC_WALK}) is set when the player turned the classic
  * walking animation on. Other clients are told, and draw that player with it, only while the
@@ -95,6 +104,8 @@ public final class ChannelProtocol
     public static final int EMOTE_PLAY = 0x10;
     public static final int EMOTE_STOP = 0x11;
     public static final int PERMISSIONS = 0x20;
+    public static final int VOICE_CONFIG = 0x30;
+    public static final int VOICE_STATE = 0x31;
 
     /** The player walks with the classic animation. */
     public static final int FLAG_CLASSIC_WALK = 1;
@@ -105,6 +116,11 @@ public final class ChannelProtocol
      * what the client's CLIENT_STATUS named itself ({@link #OXIDE_CLIENT}).
      */
     public static final int FLAG_OXIDE = 4;
+    /**
+     * The player has voice chat on. Set by the server, never taken from a client's flags: the
+     * player's client said so in its VOICE_STATE, and the server has voice chat.
+     */
+    public static final int FLAG_VOICE = 8;
     /** What an Oxide client calls itself in its CLIENT_STATUS. */
     public static final String OXIDE_CLIENT = "Oxide";
     /** The bits that hold the player's pet: the client's number for it, 0 for none. */
@@ -153,6 +169,15 @@ public final class ChannelProtocol
     public static final int MAX_FRAME = MAX_CLIP + 1024;
     /** The largest frame accepted before the HELLO is checked. */
     public static final int MAX_HELLO_FRAME = MAX_TOKEN + 16;
+
+    /** The version of the voice messages this server speaks, in VOICE_CONFIG and VOICE_HELLO. */
+    public static final int VOICE_VERSION = 1;
+    /** VOICE_CONFIG's flags: the server relays voices. */
+    public static final int VOICE_AVAILABLE = 1;
+    /** VOICE_CONFIG's flags: this player's voice is passed on. */
+    public static final int VOICE_MAY_SPEAK = 2;
+    /** VOICE_STATE's flags: the player has voice chat on, and hears the others. */
+    public static final int VOICE_LISTENING = 1;
 
     private ChannelProtocol()
     {
@@ -451,6 +476,27 @@ public final class ChannelProtocol
         Writer writer = new Writer(PERMISSIONS).writeShort(nodes.size());
         for (String node : nodes) writer.writeString(node, MAX_PERMISSION);
         return writer.toFrame();
+    }
+
+    /**
+     * What this server's voice chat is for this player: whether it has one at all, whether they
+     * may speak in it, how far a voice carries in blocks (0 for the whole world) and the most bits
+     * a second a voice may be coded with.
+     */
+    public static byte[] voiceConfig(boolean available, boolean maySpeak, int range, int maxBitrate)
+    {
+        int flags = (available ? VOICE_AVAILABLE : 0) | (available && maySpeak ? VOICE_MAY_SPEAK : 0);
+        return new Writer(VOICE_CONFIG)
+                .writeBytes(new byte[] { (byte) VOICE_VERSION, (byte) flags })
+                .writeShort(Math.max(0, Math.min(0xFFFF, range)))
+                .writeInt(maxBitrate)
+                .writeBytes(new byte[] { (byte) VoiceProtocol.FRAME_MILLIS })
+                .toFrame();
+    }
+
+    public static byte[] voiceState(boolean listening)
+    {
+        return new Writer(VOICE_STATE).writeBytes(new byte[] { (byte) (listening ? VOICE_LISTENING : 0) }).toFrame();
     }
 
     public static List<String> readPermissions(DataInputStream in) throws IOException

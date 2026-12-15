@@ -24,6 +24,11 @@ public final class OxidePermissions
      * before it shows the player their own pet, so nobody has a pet only they can see.
      */
     public static final String PETS = "oxide.pets";
+    /**
+     * The node a player needs to be heard in voice chat, where the config asks for one
+     * ({@code voice.require-permission}). Without that option everyone may speak.
+     */
+    public static final String VOICE_SPEAK = "oxide.voice.speak";
 
     private OxidePermissions()
     {

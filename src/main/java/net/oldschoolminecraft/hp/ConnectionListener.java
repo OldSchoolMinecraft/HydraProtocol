@@ -112,6 +112,7 @@ public class ConnectionListener extends Thread
                 handshaking.release();
             }
             tracker.attach(session);
+            startVoiceAcceptor(multiplexer, session);
             ChannelProtocol.Frame frame;
             while ((frame = ChannelProtocol.readFrame(in, ChannelProtocol.MAX_FRAME)) != null)
             {
@@ -132,6 +133,64 @@ public class ConnectionListener extends Thread
             } else {
                 closeQuietly(socket);
             }
+        }
+    }
+
+    /** How much of the connection the voice stream gets beside the others when both have data waiting. */
+    static final int VOICE_WEIGHT = 16;
+
+    /**
+     * Takes the voice streams the client opens after its channel's ({@link VoiceProtocol}), each on
+     * a thread of its own, for as long as the channel is open.
+     */
+    private void startVoiceAcceptor(SocketMultiplexer multiplexer, HydraSession session)
+    {
+        Thread acceptor = new Thread(() -> {
+            while (!session.isClosed())
+            {
+                VirtualStream stream;
+                try
+                {
+                    stream = multiplexer.acceptStream(1, TimeUnit.SECONDS);
+                } catch (IOException e) {
+                    return;
+                }
+                if (stream == null) continue;
+                Thread reader = new Thread(() -> serveVoice(session, stream),
+                        "hydra-voice-" + session.getPlayer().getName());
+                reader.setDaemon(true);
+                reader.start();
+            }
+        }, "hydra-voice-accept-" + session.getPlayer().getName());
+        acceptor.setDaemon(true);
+        acceptor.start();
+    }
+
+    /** One voice stream: its VOICE_HELLO, then the player's voice until it ends. */
+    private void serveVoice(HydraSession session, VirtualStream stream)
+    {
+        try
+        {
+            stream.setReadTimeout((int) HELLO_TIMEOUT_MILLIS);
+            DataInputStream in = new DataInputStream(new BufferedInputStream(stream.getInputStream()));
+            ChannelProtocol.Frame hello = ChannelProtocol.readFrame(in, VoiceProtocol.MAX_FRAME);
+            if (hello == null || hello.type != VoiceProtocol.HELLO) throw new IOException("expected VOICE_HELLO");
+            if (!tracker.voiceSettings().enabled) throw new IOException("voice chat is off");
+            stream.setReadTimeout(0);
+            stream.setWeight(VOICE_WEIGHT);
+            session.attachVoice(stream);
+            ChannelProtocol.Frame frame;
+            while ((frame = ChannelProtocol.readFrame(in, VoiceProtocol.MAX_FRAME)) != null && !session.isClosed())
+            {
+                // A later client's message this server does not know: skipped.
+                if (frame.type != VoiceProtocol.FRAME) continue;
+                tracker.relayVoice(session, VoiceProtocol.readFrame(frame));
+            }
+        } catch (IOException e) {
+            if (!session.isClosed())
+                System.out.println("[HydraProtocol] Voice for " + session.getPlayer().getName() + " ended: " + e.getMessage());
+        } finally {
+            stream.close();
         }
     }
 

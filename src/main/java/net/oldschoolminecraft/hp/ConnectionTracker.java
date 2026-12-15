@@ -34,7 +34,35 @@ public final class ConnectionTracker
     /** The most pet states passed on from one player in a second; a client sends ten at most. */
     static final int MAX_PET_STATES_PER_SECOND = 20;
 
+    /**
+     * The most voice frames passed on from one player in a second. A client sends fifty; the rest
+     * is room for a burst after its connection stalled.
+     */
+    static final int MAX_VOICE_FRAMES_PER_SECOND = 75;
+
     private static final SecureRandom RANDOM = new SecureRandom();
+
+    /** Voice chat as the server has it set up. */
+    public static final class VoiceSettings
+    {
+        /** No voice chat: clients are sent no VOICE_CONFIG and voices are passed on to nobody. */
+        public static final VoiceSettings OFF = new VoiceSettings(false, 0, 0);
+
+        public final boolean enabled;
+        /** How far a voice carries, in blocks; 0 for the whole world. */
+        public final int range;
+        /** The most bits a second a client may code its voice with. */
+        public final int maxBitrate;
+
+        public VoiceSettings(boolean enabled, int range, int maxBitrate)
+        {
+            this.enabled = enabled;
+            this.range = Math.max(0, Math.min(0xFFFF, range));
+            this.maxBitrate = Math.max(6000, Math.min(64000, maxBitrate));
+        }
+    }
+
+    private volatile VoiceSettings voice = VoiceSettings.OFF;
 
     private final long tokenLifetimeNanos;
     private final Map<String, Pending> pending = new ConcurrentHashMap<>();
@@ -127,6 +155,7 @@ public final class ConnectionTracker
         long now = System.nanoTime();
         synchronized (stateLock)
         {
+            tellVoiceConfig(session);
             for (HydraSession other : sessions.values())
             {
                 // Those this player cannot see, or is not yet known to see, are told of when
@@ -252,6 +281,16 @@ public final class ConnectionTracker
                 byte[] state = ChannelProtocol.readPetState(body);
                 // Further from its owner than a pet goes: passed on to nobody.
                 if (state != null) petMoved(session, state);
+                break;
+            }
+            case ChannelProtocol.VOICE_STATE:
+            {
+                boolean listening = (body.readUnsignedByte() & ChannelProtocol.VOICE_LISTENING) != 0;
+                synchronized (stateLock)
+                {
+                    session.voiceListening = listening;
+                    publishStatus(session);
+                }
                 break;
             }
             case ChannelProtocol.HELLO:
@@ -520,6 +559,8 @@ public final class ConnectionTracker
             if ((flags & ChannelProtocol.PET_MASK) == 0) flags &= ~ChannelProtocol.FLAG_PET_YOUNG;
             // The server's own word, whatever the client asked for: its player plays on Oxide.
             if (session.oxide) flags |= ChannelProtocol.FLAG_OXIDE;
+            // Also the server's own: the player has voice chat on, on a server that has it.
+            if (session.oxide && session.voiceListening && voice.enabled) flags |= ChannelProtocol.FLAG_VOICE;
             // A channel that was replaced or has ended no longer speaks for its player.
             if (sessions.get(key(session.getPlayer())) != session) flags = 0;
             // The name goes with the pet, once it has been checked and let by.
@@ -550,10 +591,107 @@ public final class ConnectionTracker
         {
             session.requestedFlags = 0;
             session.oxide = false;
+            session.voiceListening = false;
+            session.voiceListeners = HydraSession.NOBODY;
             session.petState = null;
             session.requestedPetName = "";
             session.approvedPetName = "";
             publishStatus(session);
+        }
+    }
+
+    /** Voice chat as the server has it now. */
+    public VoiceSettings voiceSettings()
+    {
+        return voice;
+    }
+
+    /**
+     * Sets voice chat up, and tells every client what it now is. With it off, nothing more is
+     * passed on; a client is sent no VOICE_CONFIG at all while it has always been off.
+     */
+    public void setVoiceSettings(VoiceSettings settings)
+    {
+        synchronized (stateLock)
+        {
+            voice = settings;
+            for (HydraSession session : sessions.values())
+            {
+                session.toldMaySpeak = null;
+                tellVoiceConfig(session);
+                publishStatus(session);
+            }
+        }
+    }
+
+    /**
+     * Whether `session`'s player's voice is passed on: the plugin's word, from the config, the
+     * player's permissions and the server's mutes. Nobody's is until this is called. The client
+     * is told when it changes.
+     */
+    public void setMaySpeak(HydraSession session, boolean maySpeak)
+    {
+        synchronized (stateLock)
+        {
+            session.maySpeak = maySpeak;
+            tellVoiceConfig(session);
+        }
+    }
+
+    /** Sends `session` its VOICE_CONFIG if voice chat is on and it says something new. Holds the state lock. */
+    private void tellVoiceConfig(HydraSession session)
+    {
+        VoiceSettings settings = voice;
+        boolean maySpeak = settings.enabled && session.maySpeak;
+        if (!settings.enabled && session.toldMaySpeak == null) return;
+        if (session.toldMaySpeak != null && session.toldMaySpeak == maySpeak) return;
+        session.toldMaySpeak = maySpeak;
+        session.send(ChannelProtocol.voiceConfig(settings.enabled, maySpeak, settings.range, settings.maxBitrate));
+    }
+
+    /**
+     * Who hears `session`'s player, from now on: the plugin names the players in the same world,
+     * within the range and able to see them, and names them again whenever that may have changed.
+     * Of those, only the ones with voice chat on are sent the voice. Nobody is until this is called.
+     */
+    public void setVoiceListeners(HydraSession session, Collection<HydraSession> listeners)
+    {
+        List<HydraSession> others = new ArrayList<>(listeners);
+        others.remove(session);
+        session.voiceListeners = others.toArray(HydraSession.NOBODY);
+    }
+
+    /** The players who hear `session`'s now; for tests and /hydranet status. */
+    public List<HydraSession> voiceListeners(HydraSession session)
+    {
+        return Arrays.asList(session.voiceListeners);
+    }
+
+    /**
+     * One frame of `session`'s player's voice, from its voice stream: passed on, at once and as it
+     * came, to the ones who hear them and have voice chat on, if the server has voice chat, the
+     * player may speak and has it on themselves. More than {@link #MAX_VOICE_FRAMES_PER_SECOND} a
+     * second are dropped. Runs on the speaker's voice stream thread and never blocks.
+     */
+    public void relayVoice(HydraSession session, VoiceProtocol.Voice frame)
+    {
+        if (!voice.enabled || !session.maySpeak || !session.voiceListening || session.isClosed()) return;
+        long now = System.nanoTime();
+        if (session.voiceFramesInWindow == 0 || now - session.voiceWindowNanos >= TimeUnit.SECONDS.toNanos(1))
+        {
+            session.voiceWindowNanos = now;
+            session.voiceFramesInWindow = 0;
+        }
+        if (++session.voiceFramesInWindow > MAX_VOICE_FRAMES_PER_SECOND) return;
+        session.lastSpokeNanos = now;
+        byte[] out = null;
+        for (HydraSession listener : session.voiceListeners)
+        {
+            if (listener == session || !listener.voiceListening || listener.isClosed() || !listener.hasVoice()) continue;
+            if (out == null)
+                out = VoiceProtocol.frameOf(session.getPlayer().getEntityId(), frame.seq, frame.flags,
+                        frame.payload, VoiceProtocol.OPUS_OFFSET, frame.opusLength());
+            listener.sendVoice(out);
         }
     }
 

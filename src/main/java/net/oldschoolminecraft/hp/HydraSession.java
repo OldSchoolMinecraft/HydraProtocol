@@ -6,6 +6,7 @@ import net.oldschoolminecraft.tcpmodem.VirtualStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -70,6 +71,79 @@ public final class HydraSession
     ActiveEmote activeEmote;
     /** When this player last started an emote, for the rate limit; guarded by the tracker. */
     long lastPlayNanos;
+
+    /** The client has voice chat on (its VOICE_STATE), so it is sent the voices near it. */
+    volatile boolean voiceListening;
+    /** This player's voice is passed on: the plugin's word, from the config, permissions and mutes. */
+    volatile boolean maySpeak;
+    /** What this client's VOICE_CONFIG last said it may do; null before the first. Guarded by the tracker. */
+    Boolean toldMaySpeak;
+    /** The channels near enough to hear this player, named by the plugin. */
+    volatile HydraSession[] voiceListeners = NOBODY;
+    /** When the second began in which this client's voice frames are counted, and how many it sent in it. Voice reader only. */
+    long voiceWindowNanos;
+    int voiceFramesInWindow;
+    /** The voice frames this player was not sent because its connection fell behind. */
+    final java.util.concurrent.atomic.AtomicLong voiceDropped = new java.util.concurrent.atomic.AtomicLong();
+    /** When this player's voice was last passed on, for /hydranet status. */
+    volatile long lastSpokeNanos;
+    /** The voice stream's writer, once the client opened one. */
+    private volatile VoiceOut voice;
+
+    /** Frames of voices waiting for this client: about a third of a second of two voices. Older ones go first. */
+    static final int VOICE_OUTBOX = 32;
+
+    /** The voice stream and its writer, which never lets voices wait long behind one another. */
+    private final class VoiceOut
+    {
+        final VirtualStream stream;
+        final ArrayBlockingQueue<byte[]> outbox = new ArrayBlockingQueue<>(VOICE_OUTBOX);
+        final Thread writer;
+        volatile boolean closed;
+
+        VoiceOut(VirtualStream stream)
+        {
+            this.stream = stream;
+            this.writer = new Thread(this::writeLoop, "hydra-voice-writer-" + player.getName());
+            this.writer.setDaemon(true);
+        }
+
+        void send(byte[] frame)
+        {
+            while (!outbox.offer(frame))
+            {
+                // Late voices are worse than lost ones: the oldest goes.
+                if (outbox.poll() != null) voiceDropped.incrementAndGet();
+            }
+        }
+
+        private void writeLoop()
+        {
+            OutputStream out = stream.getOutputStream();
+            try
+            {
+                while (!closed)
+                {
+                    byte[] frame = outbox.take();
+                    if (frame == SHUTDOWN) break;
+                    out.write(frame);
+                    if (outbox.isEmpty()) out.flush();
+                }
+            } catch (IOException | InterruptedException e) {
+                // The stream went; the channel may go on without voice.
+            }
+            close();
+        }
+
+        void close()
+        {
+            if (closed) return;
+            closed = true;
+            outbox.clear();
+            outbox.offer(SHUTDOWN);
+            stream.close();
+        }
+    }
 
     static final class ActiveEmote
     {
@@ -145,6 +219,42 @@ public final class HydraSession
         latest.remove(key);
     }
 
+    /**
+     * The client opened its voice stream ({@link VoiceProtocol}): voices are written to it from now
+     * on. One it opened before is closed.
+     */
+    void attachVoice(VirtualStream voiceStream)
+    {
+        VoiceOut next = new VoiceOut(voiceStream);
+        VoiceOut previous;
+        synchronized (this)
+        {
+            if (closed.get())
+            {
+                voiceStream.close();
+                return;
+            }
+            previous = voice;
+            voice = next;
+        }
+        if (previous != null) previous.close();
+        next.writer.start();
+    }
+
+    /** Whether the client has a voice stream open to be sent voices on. */
+    public boolean hasVoice()
+    {
+        VoiceOut out = voice;
+        return out != null && !out.closed;
+    }
+
+    /** Queues another player's voice frame; never blocks, and drops the oldest when behind. */
+    public void sendVoice(byte[] frame)
+    {
+        VoiceOut out = voice;
+        if (out != null && !out.closed && !closed.get()) out.send(frame);
+    }
+
     private void writeLoop()
     {
         OutputStream out = stream.getOutputStream();
@@ -172,6 +282,12 @@ public final class HydraSession
     public void close()
     {
         if (!closed.compareAndSet(false, true)) return;
+        VoiceOut voiceOut;
+        synchronized (this)
+        {
+            voiceOut = voice;
+        }
+        if (voiceOut != null) voiceOut.close();
         outbox.clear();
         latest.clear();
         outbox.add(SHUTDOWN);

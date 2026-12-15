@@ -12,7 +12,9 @@ import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -37,6 +39,9 @@ public class HydraProtocolPlugin extends JavaPlugin
     private int viewTask = -1;
     private String advertisedHost;
     private int advertisedPort;
+    /** Whether voice chat needs oxide.voice.speak, and the players muted in it, by lower-case name. */
+    private volatile boolean voiceNeedsPermission;
+    private final Set<String> voiceMuted = java.util.Collections.synchronizedSet(new LinkedHashSet<>());
 
     @Override
     public void onEnable()
@@ -75,6 +80,7 @@ public class HydraProtocolPlugin extends JavaPlugin
         String bindAddress = config.getString("settings.bind-address", "0.0.0.0").trim();
         int lifetime = Math.max(5, config.getIntOption("settings.token-lifetime-seconds", 60));
         tracker = new ConnectionTracker(lifetime, TimeUnit.SECONDS);
+        loadVoiceSettings();
         // Nobody is told of a player before `updateViewers` has named who can see them.
         tracker.setSeenByDefault(false);
         // A channel is welcomed on its own thread; its permissions are read on the server's.
@@ -107,6 +113,27 @@ public class HydraProtocolPlugin extends JavaPlugin
         }
     }
 
+    /** Voice chat's options from the config, for the tracker and the permission checks. */
+    private void loadVoiceSettings()
+    {
+        boolean enabled = config.getBooleanOption("voice.enabled", true);
+        int range = config.getIntOption("voice.range", 48);
+        int bitrate = config.getIntOption("voice.max-bitrate", 32000);
+        voiceNeedsPermission = config.getBooleanOption("voice.require-permission", false);
+        voiceMuted.clear();
+        for (String name : config.getStringList("voice.muted", new ArrayList<>()))
+            voiceMuted.add(name.toLowerCase(Locale.ROOT));
+        tracker.setVoiceSettings(new ConnectionTracker.VoiceSettings(enabled, range, bitrate));
+    }
+
+    /** Whether a player's voice is passed on: voice chat is on, they hold the node if one is needed, and nobody muted them. */
+    private boolean maySpeak(Player player)
+    {
+        return tracker.voiceSettings().enabled
+                && (!voiceNeedsPermission || permissions.has(player, OxidePermissions.VOICE_SPEAK))
+                && !voiceMuted.contains(player.getName().toLowerCase(Locale.ROOT));
+    }
+
     /**
      * Sends a client its player's `oxide` permission nodes, if they changed since it was last told,
      * and lets the others see its classic walk and its pet only while the player holds the node for
@@ -121,6 +148,7 @@ public class HydraProtocolPlugin extends JavaPlugin
         tracker.setAllowedFlags(session, OxidePermissions.allowedFlags(
                 permissions.has(player, OxidePermissions.CLASSIC_WALK),
                 permissions.has(player, OxidePermissions.PETS)));
+        tracker.setMaySpeak(session, maySpeak(player));
         // The filter's rules and the player's standing with it may have changed since the name was given.
         checkPetName(session);
     }
@@ -176,22 +204,30 @@ public class HydraProtocolPlugin extends JavaPlugin
             players[i] = playerOf(sessions.get(i));
             if (players[i] != null) places[i] = players[i].getLocation();
         }
+        ConnectionTracker.VoiceSettings voice = tracker.voiceSettings();
+        double voiceRange = voice.range;
         for (int i = 0; i < players.length; i++)
         {
             List<HydraSession> seenBy = new ArrayList<>();
             List<HydraSession> near = new ArrayList<>();
+            List<HydraSession> hearing = new ArrayList<>();
             boolean pet = players[i] != null && tracker.sharesPet(sessions.get(i));
             for (int j = 0; players[i] != null && j < players.length; j++)
             {
                 if (j == i || players[j] == null || !players[j].canSee(players[i])) continue;
                 seenBy.add(sessions.get(j));
-                if (pet && places[j].getWorld() == places[i].getWorld()
-                        && places[j].distanceSquared(places[i]) <= PET_VIEW_RANGE * PET_VIEW_RANGE)
+                boolean sameWorld = places[j].getWorld() == places[i].getWorld();
+                double distanceSquared = sameWorld ? places[j].distanceSquared(places[i]) : Double.MAX_VALUE;
+                if (pet && sameWorld && distanceSquared <= PET_VIEW_RANGE * PET_VIEW_RANGE)
                     near.add(sessions.get(j));
+                // A voice carries through its own world, as far as the range, to those who can see its player.
+                if (voice.enabled && sameWorld && (voiceRange == 0 || distanceSquared <= voiceRange * voiceRange))
+                    hearing.add(sessions.get(j));
             }
             // Who sees them first: a player is told of a pet before they are told where it is.
             tracker.setSeenBy(sessions.get(i), seenBy);
             tracker.setPetViewers(sessions.get(i), near);
+            tracker.setVoiceListeners(sessions.get(i), hearing);
         }
     }
 
@@ -265,9 +301,47 @@ public class HydraProtocolPlugin extends JavaPlugin
                     ? ChatColor.GREEN + "listening on " + listener.getLocalAddress()
                     : ChatColor.RED + "disabled")
                     + ChatColor.GRAY + ", " + tracker.sessionCount() + " client(s) connected");
+            ConnectionTracker.VoiceSettings voice = tracker.voiceSettings();
+            sender.sendMessage(ChatColor.GRAY + "Voice chat: " + (voice.enabled
+                    ? ChatColor.GREEN + "on" + ChatColor.GRAY + ", range " + (voice.range == 0 ? "whole world" : voice.range + " blocks")
+                            + ", up to " + voice.maxBitrate / 1000 + " kbit/s" + (voiceNeedsPermission ? ", needs " + OxidePermissions.VOICE_SPEAK : "")
+                    : ChatColor.RED + "off"));
+            long now = System.nanoTime();
             for (HydraSession session : tracker.sessions())
+            {
+                String voiceState = !session.voiceListening ? "voice off"
+                        : !session.maySpeak ? "voice on, muted"
+                        : now - session.lastSpokeNanos < TimeUnit.SECONDS.toNanos(1) ? "speaking" : "voice on";
+                long dropped = session.voiceDropped.get();
                 sender.sendMessage(ChatColor.GRAY + " " + session.getPlayer().getName() + ": "
-                        + (session.getClient() == null ? "unknown client" : session.getClient()));
+                        + (session.getClient() == null ? "unknown client" : session.getClient())
+                        + (voice.enabled && session.getClient() != null ? " (" + voiceState
+                                + (dropped > 0 ? ", " + dropped + " voice frames dropped" : "") + ")" : ""));
+            }
+            return true;
+        }
+        if (args.length == 2 && (args[0].equalsIgnoreCase("mute") || args[0].equalsIgnoreCase("unmute")))
+        {
+            boolean mute = args[0].equalsIgnoreCase("mute");
+            String name = args[1].toLowerCase(Locale.ROOT);
+            boolean changed = mute ? voiceMuted.add(name) : voiceMuted.remove(name);
+            List<String> saved;
+            synchronized (voiceMuted)
+            {
+                saved = new ArrayList<>(voiceMuted);
+            }
+            config.setProperty("voice.muted", saved);
+            config.save();
+            // Takes effect at once for a player who is on.
+            for (HydraSession session : tracker.sessions())
+            {
+                Player player = playerOf(session);
+                if (player != null && player.getName().equalsIgnoreCase(args[1]))
+                    tracker.setMaySpeak(session, maySpeak(player));
+            }
+            sender.sendMessage((changed ? ChatColor.GREEN : ChatColor.YELLOW) + args[1]
+                    + (mute ? (changed ? " is now muted in voice chat" : " was already muted in voice chat")
+                            : (changed ? " may speak in voice chat again" : " was not muted in voice chat")));
             return true;
         }
         return false;
