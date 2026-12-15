@@ -1,0 +1,464 @@
+package net.oldschoolminecraft.hp;
+
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * The Hydra channel protocol (version 1), spoken over one TCPModem stream that the client opens
+ * right after the TCPModem handshake. Both directions use the same framing:
+ *
+ * <pre>
+ *   u32 length   bytes that follow (the type and the payload), 1..MAX_FRAME
+ *   u8  type
+ *   ... payload
+ * </pre>
+ *
+ * Integers are big-endian. A {@code string} is a u16 byte length and UTF-8 bytes; a {@code text}
+ * is a u32 byte length and UTF-8 bytes. Frames of unknown types are skipped, so later versions can
+ * add messages.
+ *
+ * <pre>
+ *   HELLO         0x01  C→S  string token          the token from Packet252EstablishConnection
+ *   WELCOME       0x02  S→C  (empty)               the token was accepted
+ *   CLIENT_STATUS 0x03  C→S  string client, string version, i32 flags, string petName
+ *                                                  what the client is and how it is set up; sent
+ *                                                  once welcomed and again whenever it changes
+ *   PLAYER_STATUS 0x04  S→C  i32 entity, i32 flags, string petName
+ *                                                  another player's flags: the ones others may see,
+ *                                                  and that the player's permissions allow; and
+ *                                                  their pet's name, if it may be shown
+ *   PET_STATE     0x05  C→S  i16 x, i16 y, i16 z, i8 yaw, i8 pitch, u8 bits
+ *                                                  where the sender's pet is and what it is doing;
+ *                                                  sent as it changes, ten times a second at most
+ *                 0x05  S→C  i32 entity, then the same
+ *                                                  another player's pet; only to those who are
+ *                                                  near that player and can see them
+ *   EMOTE_PLAY    0x10  C→S  string id, text clip  the sender started an emote (clip is its JSON)
+ *                 0x10  S→C  i32 entity, i32 elapsedMillis, string id, text clip
+ *   EMOTE_STOP    0x11  C→S  (empty)               the sender's emote ended or was interrupted
+ *                 0x11  S→C  i32 entity
+ *   PERMISSIONS   0x20  S→C  u16 count, count × string node
+ *                                                  this player's permission nodes that start with
+ *                                                  "oxide", in PermissionsEx's order; the whole
+ *                                                  list, sent once welcomed and whenever it changes
+ * </pre>
+ *
+ * Status flags: bit 0 ({@link #FLAG_CLASSIC_WALK}) is set when the player turned the classic
+ * walking animation on. Other clients are told, and draw that player with it, only while the
+ * player holds {@code oxide.special.classicwalk}. Bits 8 to 15 ({@link #PET_MASK}) are the pet
+ * the player chose, as a number the client gives each of its pets (0 is no pet; the server does
+ * not need to know which is which), and bit 1 ({@link #FLAG_PET_YOUNG}) is set when that pet is
+ * a young one. Other clients are told of the pet, and draw it beside that player, only while the
+ * player holds {@code oxide.pets}. The pet's name follows the flags, as the player typed it
+ * (its {@code &} color codes too) and empty for none; it was added after the flags, so a status
+ * from an older client ends before it. Others are told the name with the pet, and only once the
+ * server's chat filter has let it by.
+ *
+ * Bit 2 ({@link #FLAG_OXIDE}) is the server's own: it is set in a PLAYER_STATUS while the player's
+ * client is Oxide, as its CLIENT_STATUS named itself ({@link #OXIDE_CLIENT}), so that other Oxide
+ * clients can mark that player as one of theirs. A client cannot ask for it in its flags; the
+ * server ignores the bit there. Every Oxide player has it, so each of them is told of, with
+ * PLAYER_STATUS, to those who can see them, and told of again with flags 0 when their channel ends.
+ * Clients that predate the bit ignore it. A message may grow fields
+ * at its end in a later version; readers ignore bytes they do not know.
+ *
+ * A pet's state: each client moves its own player's pet and says where it is, so that every
+ * client draws it in the same place. {@code x}, {@code y} and {@code z} are how far the pet is
+ * from where its owner stood a moment before, in 32nds of a block: a place only someone who can
+ * see the owner can make anything of. {@code yaw} and {@code pitch} are where it looks, in 256ths
+ * of a turn; the bits are {@link #PET_SITTING} and the rest. The server does not move pets. It
+ * passes a state on, while the player's pet is one the others are told of, to the players the
+ * plugin names ({@code ConnectionTracker.setPetViewers}): those near the owner who can see them,
+ * so not to anyone a vanished owner is hidden from. A state further than
+ * {@link #MAX_PET_OFFSET} from the owner is dropped, and so are more than
+ * {@code ConnectionTracker.MAX_PET_STATES_PER_SECOND} a second.
+ *
+ * This class is kept free of Bukkit types so it can be tested on its own; the Rust client mirrors
+ * it in {@code crates/oxide-client/src/net/hydra/channel.rs}.
+ */
+public final class ChannelProtocol
+{
+    public static final int VERSION = 1;
+
+    public static final int HELLO = 0x01;
+    public static final int WELCOME = 0x02;
+    public static final int CLIENT_STATUS = 0x03;
+    public static final int PLAYER_STATUS = 0x04;
+    public static final int PET_STATE = 0x05;
+    public static final int EMOTE_PLAY = 0x10;
+    public static final int EMOTE_STOP = 0x11;
+    public static final int PERMISSIONS = 0x20;
+
+    /** The player walks with the classic animation. */
+    public static final int FLAG_CLASSIC_WALK = 1;
+    /** The player's pet is a young one. Means nothing without a pet. */
+    public static final int FLAG_PET_YOUNG = 2;
+    /**
+     * The player's client is Oxide. Set by the server, never taken from a client's flags: it is
+     * what the client's CLIENT_STATUS named itself ({@link #OXIDE_CLIENT}).
+     */
+    public static final int FLAG_OXIDE = 4;
+    /** What an Oxide client calls itself in its CLIENT_STATUS. */
+    public static final String OXIDE_CLIENT = "Oxide";
+    /** The bits that hold the player's pet: the client's number for it, 0 for none. */
+    public static final int PET_MASK = 0xFF00;
+    /** How far up the flags the pet's number is. */
+    public static final int PET_SHIFT = 8;
+    /** Everything the flags say of the player's pet: which it is and whether it is young. */
+    public static final int PET_FLAGS = PET_MASK | FLAG_PET_YOUNG;
+    /** The status flags that other players' clients are told. */
+    public static final int PUBLIC_FLAGS = FLAG_CLASSIC_WALK | PET_FLAGS;
+
+    /** A pet state's bits: it sits. */
+    public static final int PET_SITTING = 1;
+    /** It creeps beside a sneaking owner. */
+    public static final int PET_SNEAKING = 2;
+    /** It runs. */
+    public static final int PET_SPRINTING = 4;
+    /** It dances to the music. */
+    public static final int PET_DANCING = 8;
+    /** It stays where it is: only its owner moved since its last state. */
+    public static final int PET_STILL = 16;
+    /** A pet state's offsets are in this many parts of a block. */
+    public static final int PET_OFFSET_UNIT = 32;
+    /** The furthest a pet may be from its owner along each axis, in those parts: 16 blocks. */
+    public static final int MAX_PET_OFFSET = 16 * PET_OFFSET_UNIT;
+    /** The bytes of a pet state: three offsets, the yaw, the pitch and the bits. */
+    public static final int PET_STATE_BYTES = 9;
+
+    /** Longest token, in bytes. */
+    public static final int MAX_TOKEN = 64;
+    /** Longest emote id, in bytes. */
+    public static final int MAX_EMOTE_ID = 64;
+    /** Largest clip JSON, in bytes. Emotecraft exports of long dances can be big. */
+    public static final int MAX_CLIP = 256 * 1024;
+    /** Longest client name or version, in bytes. */
+    public static final int MAX_CLIENT_STRING = 64;
+    /** Longest pet name, in bytes: {@link #MAX_PET_NAME_CHARS} characters of four bytes each. */
+    public static final int MAX_PET_NAME = 128;
+    /** Longest pet name, in characters, color codes counted as typed. */
+    public static final int MAX_PET_NAME_CHARS = 32;
+    /** Longest permission node, in bytes. */
+    public static final int MAX_PERMISSION = 128;
+    /** Most permission nodes in one PERMISSIONS message. */
+    public static final int MAX_PERMISSIONS = 256;
+    /** Largest frame either side accepts. */
+    public static final int MAX_FRAME = MAX_CLIP + 1024;
+    /** The largest frame accepted before the HELLO is checked. */
+    public static final int MAX_HELLO_FRAME = MAX_TOKEN + 16;
+
+    private ChannelProtocol()
+    {
+    }
+
+    /** One decoded frame. */
+    public static final class Frame
+    {
+        public final int type;
+        public final byte[] payload;
+
+        Frame(int type, byte[] payload)
+        {
+            this.type = type;
+            this.payload = payload;
+        }
+
+        public DataInputStream body()
+        {
+            return new DataInputStream(new java.io.ByteArrayInputStream(payload));
+        }
+    }
+
+    /** Reads one frame, or returns null at a clean end of stream between frames. */
+    public static Frame readFrame(InputStream stream, int maxFrame) throws IOException
+    {
+        DataInputStream in = stream instanceof DataInputStream ? (DataInputStream) stream : new DataInputStream(stream);
+        int first = in.read();
+        if (first < 0) return null;
+        int length = (first << 24) | (in.readUnsignedByte() << 16) | (in.readUnsignedByte() << 8) | in.readUnsignedByte();
+        if (length < 1 || length > maxFrame)
+            throw new IOException("frame length " + (length & 0xFFFFFFFFL) + " outside 1.." + maxFrame);
+        int type = in.readUnsignedByte();
+        byte[] payload = new byte[length - 1];
+        in.readFully(payload);
+        return new Frame(type, payload);
+    }
+
+    /** A builder for one frame's payload. */
+    public static final class Writer
+    {
+        private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        private final DataOutputStream out = new DataOutputStream(bytes);
+        private final int type;
+
+        public Writer(int type)
+        {
+            this.type = type;
+        }
+
+        public Writer writeInt(int value)
+        {
+            try
+            {
+                out.writeInt(value);
+            } catch (IOException e) {
+                throw new AssertionError(e);
+            }
+            return this;
+        }
+
+        public Writer writeShort(int value)
+        {
+            try
+            {
+                out.writeShort(value);
+            } catch (IOException e) {
+                throw new AssertionError(e);
+            }
+            return this;
+        }
+
+        public Writer writeBytes(byte[] value)
+        {
+            try
+            {
+                out.write(value, 0, value.length);
+            } catch (IOException e) {
+                throw new AssertionError(e);
+            }
+            return this;
+        }
+
+        public Writer writeString(String value, int maxBytes)
+        {
+            byte[] utf8 = value.getBytes(StandardCharsets.UTF_8);
+            if (utf8.length > maxBytes || utf8.length > 0xFFFF)
+                throw new IllegalArgumentException("string of " + utf8.length + " bytes exceeds " + maxBytes);
+            try
+            {
+                out.writeShort(utf8.length);
+                out.write(utf8);
+            } catch (IOException e) {
+                throw new AssertionError(e);
+            }
+            return this;
+        }
+
+        public Writer writeText(String value, int maxBytes)
+        {
+            byte[] utf8 = value.getBytes(StandardCharsets.UTF_8);
+            if (utf8.length > maxBytes)
+                throw new IllegalArgumentException("text of " + utf8.length + " bytes exceeds " + maxBytes);
+            try
+            {
+                out.writeInt(utf8.length);
+                out.write(utf8);
+            } catch (IOException e) {
+                throw new AssertionError(e);
+            }
+            return this;
+        }
+
+        /** The whole frame, length prefix included. */
+        public byte[] toFrame()
+        {
+            byte[] payload = bytes.toByteArray();
+            int length = payload.length + 1;
+            byte[] frame = new byte[4 + length];
+            frame[0] = (byte) (length >>> 24);
+            frame[1] = (byte) (length >>> 16);
+            frame[2] = (byte) (length >>> 8);
+            frame[3] = (byte) length;
+            frame[4] = (byte) type;
+            System.arraycopy(payload, 0, frame, 5, payload.length);
+            return frame;
+        }
+    }
+
+    public static String readString(DataInputStream in, int maxBytes) throws IOException
+    {
+        int length = in.readUnsignedShort();
+        if (length > maxBytes) throw new IOException("string of " + length + " bytes exceeds " + maxBytes);
+        byte[] utf8 = new byte[length];
+        in.readFully(utf8);
+        return new String(utf8, StandardCharsets.UTF_8);
+    }
+
+    public static String readText(DataInputStream in, int maxBytes) throws IOException
+    {
+        int length = in.readInt();
+        if (length < 0 || length > maxBytes)
+            throw new IOException("text of " + (length & 0xFFFFFFFFL) + " bytes exceeds " + maxBytes);
+        if (length > in.available()) throw new EOFException("text runs past the frame");
+        byte[] utf8 = new byte[length];
+        in.readFully(utf8);
+        return new String(utf8, StandardCharsets.UTF_8);
+    }
+
+    public static byte[] hello(String token)
+    {
+        return new Writer(HELLO).writeString(token, MAX_TOKEN).toFrame();
+    }
+
+    public static byte[] welcome()
+    {
+        return new Writer(WELCOME).toFrame();
+    }
+
+    public static byte[] emotePlay(String id, String clip)
+    {
+        return new Writer(EMOTE_PLAY).writeString(id, MAX_EMOTE_ID).writeText(clip, MAX_CLIP).toFrame();
+    }
+
+    public static byte[] emotePlayed(int entityId, int elapsedMillis, String id, String clip)
+    {
+        return new Writer(EMOTE_PLAY)
+                .writeInt(entityId)
+                .writeInt(elapsedMillis)
+                .writeString(id, MAX_EMOTE_ID)
+                .writeText(clip, MAX_CLIP)
+                .toFrame();
+    }
+
+    public static byte[] emoteStop()
+    {
+        return new Writer(EMOTE_STOP).toFrame();
+    }
+
+    public static byte[] emoteStopped(int entityId)
+    {
+        return new Writer(EMOTE_STOP).writeInt(entityId).toFrame();
+    }
+
+    public static byte[] clientStatus(String client, String version, int flags)
+    {
+        return clientStatus(client, version, flags, "");
+    }
+
+    public static byte[] clientStatus(String client, String version, int flags, String petName)
+    {
+        return new Writer(CLIENT_STATUS)
+                .writeString(client, MAX_CLIENT_STRING)
+                .writeString(version, MAX_CLIENT_STRING)
+                .writeInt(flags)
+                .writeString(petName, MAX_PET_NAME)
+                .toFrame();
+    }
+
+    public static byte[] playerStatus(int entityId, int flags)
+    {
+        return playerStatus(entityId, flags, "");
+    }
+
+    public static byte[] playerStatus(int entityId, int flags, String petName)
+    {
+        return new Writer(PLAYER_STATUS).writeInt(entityId).writeInt(flags).writeString(petName, MAX_PET_NAME).toFrame();
+    }
+
+    /** A client's pet state: offsets in 32nds of a block, yaw and pitch in 256ths of a turn. */
+    public static byte[] petState(int x, int y, int z, int yaw, int pitch, int bits)
+    {
+        return new Writer(PET_STATE).writeShort(x).writeShort(y).writeShort(z)
+                .writeBytes(new byte[] { (byte) yaw, (byte) pitch, (byte) bits }).toFrame();
+    }
+
+    /** Another player's pet state, as {@link #readPetState} read it from that player's client. */
+    public static byte[] petStateOf(int entityId, byte[] state)
+    {
+        return new Writer(PET_STATE).writeInt(entityId).writeBytes(state).toFrame();
+    }
+
+    /**
+     * The state in a client's PET_STATE, as its {@link #PET_STATE_BYTES} bytes; null for a pet
+     * further from its owner than {@link #MAX_PET_OFFSET}, which is passed on to nobody. Bytes
+     * after the state, a later client's, are left out.
+     */
+    public static byte[] readPetState(DataInputStream in) throws IOException
+    {
+        byte[] state = new byte[PET_STATE_BYTES];
+        in.readFully(state);
+        for (int axis = 0; axis < 3; axis++)
+        {
+            int offset = (short) ((state[axis * 2] << 8) | (state[axis * 2 + 1] & 0xFF));
+            if (offset < -MAX_PET_OFFSET || offset > MAX_PET_OFFSET) return null;
+        }
+        return state;
+    }
+
+    /**
+     * The pet's name at the end of a status, cleaned ({@link #cleanPetName}); empty where the
+     * message ends before it, as an older client's does.
+     */
+    public static String readPetName(DataInputStream in) throws IOException
+    {
+        if (in.available() == 0) return "";
+        return cleanPetName(readString(in, MAX_PET_NAME));
+    }
+
+    /**
+     * A pet's name as it may be passed on: trimmed, without control characters or the section sign
+     * (so it cannot bring formatting of its own), and no longer than {@link #MAX_PET_NAME_CHARS}.
+     * The client cleans its own the same way; this is for a client that does not.
+     */
+    public static String cleanPetName(String name)
+    {
+        String trimmed = name.trim();
+        StringBuilder clean = new StringBuilder(trimmed.length());
+        int kept = 0;
+        for (int i = 0; i < trimmed.length() && kept < MAX_PET_NAME_CHARS; )
+        {
+            int c = trimmed.codePointAt(i);
+            i += Character.charCount(c);
+            if (Character.isISOControl(c) || c == 0xA7) continue;
+            clean.appendCodePoint(c);
+            kept++;
+        }
+        return clean.toString();
+    }
+
+    /**
+     * A pet's name as it reads, for a chat filter: without its color codes ({@code &} before a
+     * digit, {@code a} to {@code f} or {@code r}), which could otherwise split a word in two.
+     */
+    public static String plainPetName(String name)
+    {
+        StringBuilder plain = new StringBuilder(name.length());
+        for (int i = 0; i < name.length(); i++)
+        {
+            char c = name.charAt(i);
+            if (c == '&' && i + 1 < name.length() && "0123456789abcdefr".indexOf(Character.toLowerCase(name.charAt(i + 1))) >= 0)
+            {
+                i++;
+                continue;
+            }
+            plain.append(c);
+        }
+        return plain.toString();
+    }
+
+    /** The nodes must already fit the limits ({@link OxidePermissions#filter} sees to that). */
+    public static byte[] permissions(List<String> nodes)
+    {
+        if (nodes.size() > MAX_PERMISSIONS)
+            throw new IllegalArgumentException(nodes.size() + " permission nodes exceed " + MAX_PERMISSIONS);
+        Writer writer = new Writer(PERMISSIONS).writeShort(nodes.size());
+        for (String node : nodes) writer.writeString(node, MAX_PERMISSION);
+        return writer.toFrame();
+    }
+
+    public static List<String> readPermissions(DataInputStream in) throws IOException
+    {
+        int count = in.readUnsignedShort();
+        if (count > MAX_PERMISSIONS) throw new IOException(count + " permission nodes exceed " + MAX_PERMISSIONS);
+        List<String> nodes = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) nodes.add(readString(in, MAX_PERMISSION));
+        return nodes;
+    }
+}

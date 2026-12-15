@@ -1,0 +1,155 @@
+package net.oldschoolminecraft.hp;
+
+import net.oldschoolminecraft.tcpmodem.MultiplexerConfig;
+import net.oldschoolminecraft.tcpmodem.SocketMultiplexer;
+import net.oldschoolminecraft.tcpmodem.VirtualStream;
+
+import java.io.BufferedInputStream;
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketAddress;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Accepts the channel connections Hydra clients open after Packet252EstablishConnection: runs the
+ * TCPModem handshake, checks the client's token, and then reads its frames for as long as it stays
+ * connected. Each connection has its own thread; nothing here touches the server thread.
+ */
+public class ConnectionListener extends Thread
+{
+    /** How long a client has to open its stream and say HELLO. */
+    private static final long HELLO_TIMEOUT_MILLIS = 10_000;
+    /** Connections still in their handshake at once; more are turned away. */
+    private static final int MAX_HANDSHAKING = 32;
+
+    static final MultiplexerConfig MULTIPLEXER_CONFIG = MultiplexerConfig.builder()
+            .handshakeTimeoutMillis(5_000)
+            .maxConcurrentStreams(4)
+            .build();
+
+    private final ServerSocket serverSocket;
+    private final ConnectionTracker tracker;
+    private final Semaphore handshaking = new Semaphore(MAX_HANDSHAKING);
+
+    public ConnectionListener(String host, int port, ConnectionTracker tracker) throws IOException
+    {
+        super("hydra-listener");
+        setDaemon(true);
+        this.tracker = tracker;
+        serverSocket = new ServerSocket();
+        try
+        {
+            serverSocket.setReuseAddress(true);
+            serverSocket.bind(host == null || host.isEmpty() || host.equals("*") || host.equals("0.0.0.0")
+                    ? new InetSocketAddress(port) : new InetSocketAddress(host, port));
+        } catch (IOException ex) {
+            serverSocket.close();
+            throw ex;
+        }
+    }
+
+    public SocketAddress getLocalAddress()
+    {
+        return serverSocket.getLocalSocketAddress();
+    }
+
+    public int getLocalPort()
+    {
+        return serverSocket.getLocalPort();
+    }
+
+    public void run()
+    {
+        while (!serverSocket.isClosed())
+        {
+            Socket socket;
+            try
+            {
+                socket = serverSocket.accept();
+            } catch (IOException e) {
+                if (!serverSocket.isClosed()) e.printStackTrace(System.err);
+                continue;
+            }
+            if (!handshaking.tryAcquire())
+            {
+                closeQuietly(socket);
+                continue;
+            }
+            Thread worker = new Thread(() -> serve(socket), "hydra-connection-" + socket.getRemoteSocketAddress());
+            worker.setDaemon(true);
+            worker.start();
+        }
+    }
+
+    private void serve(Socket socket)
+    {
+        HydraSession session = null;
+        SocketMultiplexer multiplexer = null;
+        try
+        {
+            DataInputStream in;
+            try
+            {
+                // The multiplexer owns the socket from here and closes it on any failure.
+                multiplexer = new SocketMultiplexer(socket, MULTIPLEXER_CONFIG);
+                VirtualStream stream = multiplexer.acceptStream(HELLO_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+                if (stream == null) throw new IOException("no stream opened");
+                stream.setReadTimeout((int) HELLO_TIMEOUT_MILLIS);
+                in = new DataInputStream(new BufferedInputStream(stream.getInputStream()));
+                ChannelProtocol.Frame hello = ChannelProtocol.readFrame(in, ChannelProtocol.MAX_HELLO_FRAME);
+                if (hello == null || hello.type != ChannelProtocol.HELLO) throw new IOException("expected HELLO");
+                String token = ChannelProtocol.readString(hello.body(), ChannelProtocol.MAX_TOKEN);
+                ChannelPlayer player = tracker.claim(token);
+                if (player == null) throw new IOException("unknown or expired token");
+                stream.setReadTimeout(0);
+                session = new HydraSession(player, multiplexer, stream);
+                System.out.println("[HydraProtocol] Channel open for " + player.getName());
+            } finally {
+                handshaking.release();
+            }
+            tracker.attach(session);
+            ChannelProtocol.Frame frame;
+            while ((frame = ChannelProtocol.readFrame(in, ChannelProtocol.MAX_FRAME)) != null)
+            {
+                if (session.isClosed()) break;
+                tracker.handle(session, frame);
+            }
+        } catch (IOException e) {
+            String who = session != null ? session.getPlayer().getName() : String.valueOf(socket.getRemoteSocketAddress());
+            if (session == null || !session.isClosed())
+                System.out.println("[HydraProtocol] Channel for " + who + " ended: " + e.getMessage());
+        } finally {
+            if (session != null)
+            {
+                tracker.detach(session);
+                session.close();
+            } else if (multiplexer != null) {
+                multiplexer.close();
+            } else {
+                closeQuietly(socket);
+            }
+        }
+    }
+
+    public void shutdown()
+    {
+        try
+        {
+            serverSocket.close();
+        } catch (IOException ignored) {
+        }
+    }
+
+    private static void closeQuietly(Socket socket)
+    {
+        try
+        {
+            socket.close();
+        } catch (IOException ignored) {
+        }
+    }
+}
