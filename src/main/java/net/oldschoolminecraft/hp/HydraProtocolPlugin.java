@@ -28,6 +28,8 @@ public class HydraProtocolPlugin extends JavaPlugin
     static final double PET_VIEW_RANGE = 96.0;
     /** How often who can see whom, and who is told of whose pet, is worked out again, in ticks. */
     static final long VIEW_TICKS = 2L;
+    /** How often each client's player list is worked out again, in ticks. */
+    static final long LIST_TICKS = 10L;
 
     private PluginConfig config;
     private ConnectionTracker tracker;
@@ -37,6 +39,7 @@ public class HydraProtocolPlugin extends JavaPlugin
     private int sweepTask = -1;
     private int permissionTask = -1;
     private int viewTask = -1;
+    private int listTask = -1;
     private String advertisedHost;
     private int advertisedPort;
     /** Whether voice chat needs oxide.voice.speak, and the players muted in it, by lower-case name. */
@@ -66,6 +69,9 @@ public class HydraProtocolPlugin extends JavaPlugin
         // Who can see whom, and who is near whom, is the server thread's to read.
         viewTask = getServer().getScheduler().scheduleSyncRepeatingTask(this, this::updateViewers,
                 VIEW_TICKS, VIEW_TICKS);
+        // Who is online, under which name, and who of them each player can see: the server thread's too.
+        listTask = getServer().getScheduler().scheduleSyncRepeatingTask(this, this::updatePlayerLists,
+                LIST_TICKS, LIST_TICKS);
 
         System.out.println("HydraProtocol enabled (permissions from "
                 + (permissions.usesPermissionsEx() ? "PermissionsEx" : "Bukkit; PermissionsEx is not enabled")
@@ -231,6 +237,34 @@ public class HydraProtocolPlugin extends JavaPlugin
         }
     }
 
+    /**
+     * Names, for each player with a channel, the players their client lists: everyone online they
+     * can see ({@link Player#canSee}), themself too, in the server's order, each with the name chat
+     * shows for them.
+     */
+    private void updatePlayerLists()
+    {
+        if (tracker == null) return;
+        Player[] online = getServer().getOnlinePlayers();
+        for (HydraSession session : tracker.sessions())
+        {
+            Player viewer = playerOf(session);
+            if (viewer == null) continue;
+            List<ChannelProtocol.Listed> listed = new ArrayList<>(online.length);
+            for (Player player : online)
+                if (player == viewer || viewer.canSee(player))
+                    listed.add(new ChannelProtocol.Listed(player.getName(), displayName(player), 0));
+            tracker.setPlayerList(session, listed);
+        }
+    }
+
+    /** The name chat shows for `player` where it is not their own, such as a nickname; empty otherwise. */
+    private static String displayName(Player player)
+    {
+        String shown = player.getDisplayName();
+        return shown == null || shown.equals(player.getName()) ? "" : shown;
+    }
+
     private void stopChannel()
     {
         if (listener != null)
@@ -353,6 +387,7 @@ public class HydraProtocolPlugin extends JavaPlugin
         if (sweepTask != -1) getServer().getScheduler().cancelTask(sweepTask);
         if (permissionTask != -1) getServer().getScheduler().cancelTask(permissionTask);
         if (viewTask != -1) getServer().getScheduler().cancelTask(viewTask);
+        if (listTask != -1) getServer().getScheduler().cancelTask(listTask);
         stopChannel();
         System.out.println("HydraProtocol disabled");
     }

@@ -1014,4 +1014,69 @@ class ChannelTest
         assertFalse(PlayerHandler.isHydraClient(new boolean[8]));
         assertFalse(PlayerHandler.isHydraClient(null));
     }
+
+    static ChannelProtocol.Listed listed(String name, String displayName, int flags)
+    {
+        return new ChannelProtocol.Listed(name, displayName, flags);
+    }
+
+    static void assertPlayerList(ChannelProtocol.Frame frame, ChannelProtocol.Listed... players) throws IOException
+    {
+        assertNotNull(frame);
+        assertEquals(ChannelProtocol.PLAYER_LIST, frame.type);
+        DataInputStream body = frame.body();
+        assertEquals(Arrays.asList(players), ChannelProtocol.readPlayerList(body));
+        assertEquals(0, body.available());
+    }
+
+    @Test
+    void playerListsMarkOxidePlayersAndGoOutWhenTheyChange() throws Exception
+    {
+        FakePlayer alice = new FakePlayer("Alice", 161);
+        FakePlayer bob = new FakePlayer("Bob", 162);
+        Client a = connect(alice);
+        Client b = connect(bob);
+        a.send(ChannelProtocol.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1.2", 0));
+        assertStatus(b.next(), 161, ChannelProtocol.FLAG_OXIDE);
+
+        // Bob's list: Alice, who plays on Oxide; himself, under his nickname; and Carol, who has
+        // no channel. Only the server's word says who is on Oxide, whatever the plugin passed.
+        List<ChannelProtocol.Listed> online = Arrays.asList(
+                listed("Alice", "", 0),
+                listed("Bob", "~Bobby", ChannelProtocol.FLAG_OXIDE),
+                listed("Carol", "", 0));
+        tracker.setPlayerList(session("Bob"), online);
+        assertPlayerList(b.next(),
+                listed("Alice", "", ChannelProtocol.FLAG_OXIDE), listed("Bob", "~Bobby", 0), listed("Carol", "", 0));
+        // The same list again is not sent; Carol leaving is.
+        tracker.setPlayerList(session("Bob"), online);
+        tracker.setPlayerList(session("Bob"), online.subList(0, 2));
+        assertPlayerList(b.next(), listed("Alice", "", ChannelProtocol.FLAG_OXIDE), listed("Bob", "~Bobby", 0));
+
+        // Alice's channel ends: she is listed as any other player from then on.
+        a.close();
+        assertStatus(b.next(), 161, 0);
+        tracker.setPlayerList(session("Bob"), online.subList(0, 2));
+        assertPlayerList(b.next(), listed("Alice", "", 0), listed("Bob", "~Bobby", 0));
+    }
+
+    @Test
+    void aPlayerListAlwaysFitsOneFrame() throws IOException
+    {
+        // 100 characters of two bytes each, and 200 for the display name.
+        String longName = String.join("", Collections.nCopies(100, "\u00e9"));
+        List<ChannelProtocol.Listed> many = new ArrayList<>();
+        for (int i = 0; i < ChannelProtocol.MAX_LISTED_PLAYERS + 5; i++)
+            many.add(listed(longName, longName + longName, ChannelProtocol.FLAG_OXIDE));
+        byte[] frame = ChannelProtocol.playerList(many);
+        assertTrue(frame.length <= ChannelProtocol.MAX_FRAME);
+        List<ChannelProtocol.Listed> read = ChannelProtocol.readPlayerList(
+                ChannelProtocol.readFrame(new ByteArrayInputStream(frame), ChannelProtocol.MAX_FRAME).body());
+        assertEquals(ChannelProtocol.MAX_LISTED_PLAYERS, read.size());
+        // Names too long are cut short at a character.
+        assertEquals(longName.substring(0, 32), read.get(0).name);
+        assertEquals(longName.substring(0, 100) + longName.substring(0, 28), read.get(0).displayName);
+        assertEquals("ab", ChannelProtocol.fit("ab\uD83D\uDE00", 5));
+        assertEquals("ab\uD83D\uDE00", ChannelProtocol.fit("ab\uD83D\uDE00", 6));
+    }
 }

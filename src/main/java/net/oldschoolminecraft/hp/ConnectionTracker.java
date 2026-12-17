@@ -227,6 +227,33 @@ public final class ConnectionTracker
         }
     }
 
+    /**
+     * The players `viewer`'s client lists ({@link ChannelProtocol#PLAYER_LIST}), from now on: the
+     * plugin names everyone online the viewer's player can see, themself among them, and names
+     * them again whenever that may have changed. Each is listed with those of the flags the others
+     * are told of them that say what they play with ({@link ChannelProtocol#LISTED_FLAGS}), so a
+     * player whose channel ends is listed without them. The client is sent the list only when it
+     * is not the one it was last sent.
+     */
+    public void setPlayerList(HydraSession viewer, List<ChannelProtocol.Listed> players)
+    {
+        synchronized (stateLock)
+        {
+            int count = Math.min(players.size(), ChannelProtocol.MAX_LISTED_PLAYERS);
+            List<ChannelProtocol.Listed> listed = new ArrayList<>(count);
+            for (ChannelProtocol.Listed player : players.subList(0, count))
+            {
+                HydraSession session = sessions.get(player.name.toLowerCase(Locale.ROOT));
+                int flags = session == null ? 0 : session.publicFlags & ChannelProtocol.LISTED_FLAGS;
+                listed.add(player.withFlags(flags));
+            }
+            if (listed.equals(viewer.listedPlayers)) return;
+            viewer.listedPlayers = listed;
+            // Under the lock, so two lists reach the client in the order they were made.
+            viewer.send(ChannelProtocol.playerList(listed));
+        }
+    }
+
     public int sessionCount()
     {
         return sessions.size();
