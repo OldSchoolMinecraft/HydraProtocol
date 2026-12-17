@@ -71,6 +71,8 @@ public final class ConnectionTracker
     private final Object stateLock = new Object();
     /** Told of each channel once it is welcomed; runs on that channel's thread. */
     private volatile Consumer<HydraSession> attachListener;
+    /** The id of the last PING sent ({@link #pingAll}). Guarded by the state lock. */
+    private int nextPing;
     /** Whether a player nobody has named the viewers of yet is seen by everyone, or by nobody. */
     private volatile boolean seenByDefault = true;
     /** Told when a channel's pet name is to be checked; runs on that channel's thread. */
@@ -232,8 +234,8 @@ public final class ConnectionTracker
      * plugin names everyone online the viewer's player can see, themself among them, and names
      * them again whenever that may have changed. Each is listed with those of the flags the others
      * are told of them that say what they play with ({@link ChannelProtocol#LISTED_FLAGS}), so a
-     * player whose channel ends is listed without them. The client is sent the list only when it
-     * is not the one it was last sent.
+     * player whose channel ends is listed without them, and with the ping their channel measured
+     * ({@link #pingAll}). The client is sent the list only when it is not the one it was last sent.
      */
     public void setPlayerList(HydraSession viewer, List<ChannelProtocol.Listed> players)
     {
@@ -244,13 +246,63 @@ public final class ConnectionTracker
             for (ChannelProtocol.Listed player : players.subList(0, count))
             {
                 HydraSession session = sessions.get(player.name.toLowerCase(Locale.ROOT));
-                int flags = session == null ? 0 : session.publicFlags & ChannelProtocol.LISTED_FLAGS;
-                listed.add(player.withFlags(flags));
+                if (session == null)
+                    listed.add(player.with(0, ChannelProtocol.UNKNOWN_PING));
+                else
+                    listed.add(player.with(session.publicFlags & ChannelProtocol.LISTED_FLAGS, session.ping));
             }
             if (listed.equals(viewer.listedPlayers)) return;
             viewer.listedPlayers = listed;
             // Under the lock, so two lists reach the client in the order they were made.
             viewer.send(ChannelProtocol.playerList(listed));
+        }
+    }
+
+    /**
+     * Sends every client a PING, all at once, so that the pings in the player lists change
+     * together. A client that has not answered the last one yet is sent another all the same: the
+     * late answer no longer counts.
+     */
+    public void pingAll()
+    {
+        long now = System.nanoTime();
+        synchronized (stateLock)
+        {
+            nextPing++;
+            for (HydraSession session : sessions.values())
+            {
+                session.pingId = nextPing;
+                session.pingSentNanos = now;
+                session.send(ChannelProtocol.ping(nextPing));
+            }
+        }
+    }
+
+    /**
+     * `session`'s client answered the PING `id`. Its ping takes the time since, as release
+     * 1.6.4's NetServerHandler does a keep-alive's: a quarter of the new time and three quarters
+     * of the old.
+     */
+    private void ponged(HydraSession session, int id)
+    {
+        long now = System.nanoTime();
+        synchronized (stateLock)
+        {
+            if (id != session.pingId || session.pingSentNanos == 0) return;
+            int took = (int) Math.min(ChannelProtocol.MAX_PING, TimeUnit.NANOSECONDS.toMillis(now - session.pingSentNanos));
+            session.pingSentNanos = 0;
+            session.ping = session.ping < 0 ? took : (session.ping * 3 + took) / 4;
+        }
+    }
+
+    /** `name`'s ping as their channel measured it, for tests and /hydranet status. */
+    public int pingOf(String name)
+    {
+        HydraSession session = sessions.get(name.toLowerCase(Locale.ROOT));
+        if (session == null) return ChannelProtocol.UNKNOWN_PING;
+        synchronized (stateLock)
+        {
+            return session.ping;
         }
     }
 
@@ -320,6 +372,9 @@ public final class ConnectionTracker
                 }
                 break;
             }
+            case ChannelProtocol.PING:
+                ponged(session, body.readInt());
+                break;
             case ChannelProtocol.HELLO:
                 throw new IOException("second HELLO");
             default:

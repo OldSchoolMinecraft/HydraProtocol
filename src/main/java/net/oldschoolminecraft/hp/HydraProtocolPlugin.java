@@ -30,6 +30,8 @@ public class HydraProtocolPlugin extends JavaPlugin
     static final long VIEW_TICKS = 2L;
     /** How often each client's player list is worked out again, in ticks. */
     static final long LIST_TICKS = 10L;
+    /** How often every client is sent a PING, for the pings in the player lists, in ticks. */
+    static final long PING_TICKS = 100L;
 
     private PluginConfig config;
     private ConnectionTracker tracker;
@@ -40,6 +42,7 @@ public class HydraProtocolPlugin extends JavaPlugin
     private int permissionTask = -1;
     private int viewTask = -1;
     private int listTask = -1;
+    private int pingTask = -1;
     private String advertisedHost;
     private int advertisedPort;
     /** Whether voice chat needs oxide.voice.speak, and the players muted in it, by lower-case name. */
@@ -72,6 +75,10 @@ public class HydraProtocolPlugin extends JavaPlugin
         // Who is online, under which name, and who of them each player can see: the server thread's too.
         listTask = getServer().getScheduler().scheduleSyncRepeatingTask(this, this::updatePlayerLists,
                 LIST_TICKS, LIST_TICKS);
+        // Sending never blocks, and the answers are timed on the channels' own threads.
+        pingTask = getServer().getScheduler().scheduleAsyncRepeatingTask(this, () -> {
+            if (tracker != null) tracker.pingAll();
+        }, 20L, PING_TICKS);
 
         System.out.println("HydraProtocol enabled (permissions from "
                 + (permissions.usesPermissionsEx() ? "PermissionsEx" : "Bukkit; PermissionsEx is not enabled")
@@ -240,7 +247,7 @@ public class HydraProtocolPlugin extends JavaPlugin
     /**
      * Names, for each player with a channel, the players their client lists: everyone online they
      * can see ({@link Player#canSee}), themself too, in the server's order, each with the name chat
-     * shows for them.
+     * shows for them. The tracker adds what it knows of each: their flags and their ping.
      */
     private void updatePlayerLists()
     {
@@ -253,7 +260,7 @@ public class HydraProtocolPlugin extends JavaPlugin
             List<ChannelProtocol.Listed> listed = new ArrayList<>(online.length);
             for (Player player : online)
                 if (player == viewer || viewer.canSee(player))
-                    listed.add(new ChannelProtocol.Listed(player.getName(), displayName(player), 0));
+                    listed.add(new ChannelProtocol.Listed(player.getName(), displayName(player)));
             tracker.setPlayerList(session, listed);
         }
     }
@@ -347,8 +354,10 @@ public class HydraProtocolPlugin extends JavaPlugin
                         : !session.maySpeak ? "voice on, muted"
                         : now - session.lastSpokeNanos < TimeUnit.SECONDS.toNanos(1) ? "speaking" : "voice on";
                 long dropped = session.voiceDropped.get();
+                int ping = tracker.pingOf(session.getPlayer().getName());
                 sender.sendMessage(ChatColor.GRAY + " " + session.getPlayer().getName() + ": "
                         + (session.getClient() == null ? "unknown client" : session.getClient())
+                        + (ping == ChannelProtocol.UNKNOWN_PING ? "" : ", " + ping + " ms")
                         + (voice.enabled && session.getClient() != null ? " (" + voiceState
                                 + (dropped > 0 ? ", " + dropped + " voice frames dropped" : "") + ")" : ""));
             }
@@ -388,6 +397,7 @@ public class HydraProtocolPlugin extends JavaPlugin
         if (permissionTask != -1) getServer().getScheduler().cancelTask(permissionTask);
         if (viewTask != -1) getServer().getScheduler().cancelTask(viewTask);
         if (listTask != -1) getServer().getScheduler().cancelTask(listTask);
+        if (pingTask != -1) getServer().getScheduler().cancelTask(pingTask);
         stopChannel();
         System.out.println("HydraProtocol disabled");
     }

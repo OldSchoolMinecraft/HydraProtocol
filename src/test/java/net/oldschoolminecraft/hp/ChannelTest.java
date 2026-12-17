@@ -1017,7 +1017,7 @@ class ChannelTest
 
     static ChannelProtocol.Listed listed(String name, String displayName, int flags)
     {
-        return new ChannelProtocol.Listed(name, displayName, flags);
+        return new ChannelProtocol.Listed(name, displayName, flags, ChannelProtocol.UNKNOWN_PING);
     }
 
     static void assertPlayerList(ChannelProtocol.Frame frame, ChannelProtocol.Listed... players) throws IOException
@@ -1078,5 +1078,52 @@ class ChannelTest
         assertEquals(longName.substring(0, 100) + longName.substring(0, 28), read.get(0).displayName);
         assertEquals("ab", ChannelProtocol.fit("ab\uD83D\uDE00", 5));
         assertEquals("ab\uD83D\uDE00", ChannelProtocol.fit("ab\uD83D\uDE00", 6));
+        // A ping is told in a short: a longer one as the longest, none below 0 but the unknown.
+        assertEquals(ChannelProtocol.MAX_PING, new ChannelProtocol.Listed("A", "", 0, 100_000).ping);
+        assertEquals(ChannelProtocol.UNKNOWN_PING, new ChannelProtocol.Listed("A", "", 0, -7).ping);
+    }
+
+    /** The ping id in a PING frame. */
+    static int pingId(ChannelProtocol.Frame frame) throws IOException
+    {
+        assertNotNull(frame);
+        assertEquals(ChannelProtocol.PING, frame.type);
+        return frame.body().readInt();
+    }
+
+    @Test
+    void pingsAreTimedAndListed() throws Exception
+    {
+        FakePlayer alice = new FakePlayer("Alice", 171);
+        FakePlayer bob = new FakePlayer("Bob", 172);
+        Client a = connect(alice);
+        Client b = connect(bob);
+        assertEquals(ChannelProtocol.UNKNOWN_PING, tracker.pingOf("Alice"));
+
+        // Both are pinged at once; Alice answers with another id first, which does not count.
+        tracker.pingAll();
+        int id = pingId(a.next());
+        assertEquals(id, pingId(b.next()));
+        a.send(ChannelProtocol.ping(id + 1));
+        Thread.sleep(30);
+        a.send(ChannelProtocol.ping(id));
+        long deadline = System.currentTimeMillis() + 5000;
+        while (tracker.pingOf("Alice") == ChannelProtocol.UNKNOWN_PING)
+        {
+            assertTrue(System.currentTimeMillis() < deadline, "Alice's answer was never timed");
+            Thread.sleep(10);
+        }
+        int ping = tracker.pingOf("Alice");
+        assertTrue(ping >= 30 && ping < 5000, "Alice's ping " + ping);
+        // Bob never answers: his ping stays unknown, and so does that of a player with no channel.
+        tracker.setPlayerList(session("Bob"), Arrays.asList(
+                new ChannelProtocol.Listed("Alice", ""), new ChannelProtocol.Listed("Bob", ""),
+                new ChannelProtocol.Listed("Carol", "")));
+        assertPlayerList(b.next(), new ChannelProtocol.Listed("Alice", "", 0, ping), listed("Bob", "", 0),
+                listed("Carol", "", 0));
+        // An answer a second time counts for nothing.
+        a.send(ChannelProtocol.ping(id));
+        Thread.sleep(50);
+        assertEquals(ping, tracker.pingOf("Alice"));
     }
 }
