@@ -78,7 +78,7 @@ class VoiceTest
     void start() throws IOException
     {
         tracker = new ConnectionTracker(30, TimeUnit.SECONDS);
-        tracker.setVoiceSettings(new ConnectionTracker.VoiceSettings(true, 48, 24000));
+        tracker.voice().setSettings(new VoiceSettings(true, 48, 24000));
         listener = new ConnectionListener("127.0.0.1", 0, tracker);
         listener.start();
     }
@@ -115,7 +115,7 @@ class VoiceTest
     Talker join(String name, int entityId) throws Exception
     {
         ChannelTest.FakePlayer player = new ChannelTest.FakePlayer(name, entityId);
-        ChannelTest.Client client = new ChannelTest.Client(listener.getLocalPort(), tracker.issueToken(player));
+        ChannelTest.Client client = new ChannelTest.Client(listener.getLocalPort(), tracker.tokens().issue(player));
         Talker talker = new Talker(player, client);
         talkers.add(talker);
         assertEquals(ChannelProtocol.WELCOME, client.next().type);
@@ -127,12 +127,12 @@ class VoiceTest
             assertTrue(System.currentTimeMillis() < deadline, name + " never connected");
             Thread.sleep(10);
         }
-        tracker.setMaySpeak(session(name), true);
+        tracker.voice().setMaySpeak(session(name), true);
         assertVoiceConfig(client.next(), true, 48, 24000);
         client.send(ChannelProtocol.voiceState(true));
         talker.openVoice();
         deadline = System.currentTimeMillis() + 5000;
-        while (!session(name).voiceListening || !session(name).hasVoice())
+        while (!tracker.voice().isListening(session(name)) || !session(name).hasVoice())
         {
             assertTrue(System.currentTimeMillis() < deadline, name + " never opened voice");
             Thread.sleep(10);
@@ -185,7 +185,7 @@ class VoiceTest
         Talker alice = join("Alice", 1);
         Talker bob = join("Bob", 2);
         Talker carol = join("Carol", 3);
-        tracker.setVoiceListeners(session("Alice"), Arrays.asList(session("Bob"), session("Alice")));
+        tracker.voice().setListeners(session("Alice"), Arrays.asList(session("Bob"), session("Alice")));
 
         alice.speak(1, (byte) 10, (byte) 11);
         assertHeard(bob.heard(), 1, 1, (byte) 10, (byte) 11);
@@ -203,8 +203,8 @@ class VoiceTest
     {
         Talker alice = join("Alice", 1);
         Talker bob = join("Bob", 2);
-        tracker.setVoiceListeners(session("Alice"), Collections.singletonList(session("Bob")));
-        tracker.setVoiceListeners(session("Bob"), Collections.singletonList(session("Alice")));
+        tracker.voice().setListeners(session("Alice"), Collections.singletonList(session("Bob")));
+        tracker.voice().setListeners(session("Bob"), Collections.singletonList(session("Alice")));
 
         bob.channel.send(ChannelProtocol.voiceState(false));
         awaitListening("Bob", false);
@@ -223,7 +223,7 @@ class VoiceTest
     void awaitListening(String name, boolean listening) throws InterruptedException
     {
         long deadline = System.currentTimeMillis() + 5000;
-        while (session(name).voiceListening != listening)
+        while (tracker.voice().isListening(session(name)) != listening)
         {
             assertTrue(System.currentTimeMillis() < deadline);
             Thread.sleep(10);
@@ -235,9 +235,9 @@ class VoiceTest
     {
         Talker alice = join("Alice", 1);
         Talker bob = join("Bob", 2);
-        tracker.setVoiceListeners(session("Alice"), Collections.singletonList(session("Bob")));
+        tracker.voice().setListeners(session("Alice"), Collections.singletonList(session("Bob")));
 
-        tracker.setMaySpeak(session("Alice"), false);
+        tracker.voice().setMaySpeak(session("Alice"), false);
         // Alice's channel: Bob's status first (he has voice on), then her new config.
         ChannelProtocol.Frame told;
         do
@@ -248,7 +248,7 @@ class VoiceTest
         alice.speak(1, (byte) 1);
         assertNull(bob.heard());
 
-        tracker.setMaySpeak(session("Alice"), true);
+        tracker.voice().setMaySpeak(session("Alice"), true);
         alice.speak(2, (byte) 2);
         assertHeard(bob.heard(), 1, 2, (byte) 2);
     }
@@ -258,11 +258,11 @@ class VoiceTest
     {
         Talker alice = join("Alice", 1);
         Talker bob = join("Bob", 2);
-        tracker.setVoiceListeners(session("Alice"), Collections.singletonList(session("Bob")));
-        for (int seq = 0; seq < ConnectionTracker.MAX_VOICE_FRAMES_PER_SECOND + 40; seq++) alice.speak(seq, (byte) seq);
+        tracker.voice().setListeners(session("Alice"), Collections.singletonList(session("Bob")));
+        for (int seq = 0; seq < VoiceRelay.MAX_FRAMES_PER_SECOND + 40; seq++) alice.speak(seq, (byte) seq);
         int heard = 0;
         while (bob.heard() != null) heard++;
-        assertTrue(heard <= ConnectionTracker.MAX_VOICE_FRAMES_PER_SECOND, heard + " frames passed on in a second");
+        assertTrue(heard <= VoiceRelay.MAX_FRAMES_PER_SECOND, heard + " frames passed on in a second");
         assertTrue(heard > 0);
     }
 
@@ -295,9 +295,9 @@ class VoiceTest
     @Test
     void noVoiceConfigWhileVoiceChatHasAlwaysBeenOff() throws Exception
     {
-        tracker.setVoiceSettings(ConnectionTracker.VoiceSettings.OFF);
+        tracker.voice().setSettings(VoiceSettings.OFF);
         ChannelTest.FakePlayer player = new ChannelTest.FakePlayer("Dave", 4);
-        ChannelTest.Client client = new ChannelTest.Client(listener.getLocalPort(), tracker.issueToken(player));
+        ChannelTest.Client client = new ChannelTest.Client(listener.getLocalPort(), tracker.tokens().issue(player));
         talkers.add(new Talker(player, client));
         assertEquals(ChannelProtocol.WELCOME, client.next().type);
         client.stream.setReadTimeout(300);

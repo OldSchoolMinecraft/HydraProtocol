@@ -42,10 +42,10 @@ class TranscriptTest
     void start() throws IOException
     {
         tracker = new ConnectionTracker(30, TimeUnit.SECONDS);
-        tracker.setVoiceSettings(new ConnectionTracker.VoiceSettings(true, 48, 24000));
-        tracker.setSeenByDefault(false);
+        tracker.voice().setSettings(new VoiceSettings(true, 48, 24000));
+        tracker.visibility().setSeenByDefault(false);
         tracker.setAttachListener(session -> callbacks.add("attached " + session.getPlayer().getName()));
-        tracker.setPetNameChecker(session -> callbacks.add("pet name to check for " + session.getPlayer().getName()));
+        tracker.pets().setNameChecker(session -> callbacks.add("pet name to check for " + session.getPlayer().getName()));
         listener = new ConnectionListener("127.0.0.1", 0, tracker);
         listener.start();
     }
@@ -75,7 +75,7 @@ class TranscriptTest
     /** Opens a channel for `player` under the label `as` (a second channel needs another label). */
     private void connect(String as, ChannelTest.FakePlayer player) throws Exception
     {
-        ChannelTest.Client client = new ChannelTest.Client(listener.getLocalPort(), tracker.issueToken(player));
+        ChannelTest.Client client = new ChannelTest.Client(listener.getLocalPort(), tracker.tokens().issue(player));
         client.stream.setReadTimeout(40);
         clients.put(as, client);
         long deadline = System.currentTimeMillis() + 5000;
@@ -159,21 +159,21 @@ class TranscriptTest
         step("alice joins");
         connect("bob", bob);
         step("bob joins");
-        tracker.setSeenBy(session("Alice"), sessions("Bob"));
-        tracker.setSeenBy(session("Bob"), sessions("Alice"));
+        tracker.visibility().setSeenBy(session("Alice"), sessions("Bob"));
+        tracker.visibility().setSeenBy(session("Bob"), sessions("Alice"));
         step("alice and bob see each other");
 
         send("alice", ChannelProtocol.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1.0", kitten, "Bo"));
         step("alice says she is Oxide, walks classic and has a young pet called Bo");
-        tracker.setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(true, true));
+        tracker.statuses().setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(true, true));
         step("alice's permissions allow the walk and the pet");
-        tracker.checkPetName(session("Alice"), name -> true);
+        tracker.pets().checkName(session("Alice"), name -> true);
         step("the filter lets Bo by");
-        tracker.sendPermissions(session("Alice"), Arrays.asList("oxide.pets", "-oxide.fly"));
-        tracker.sendPermissions(session("Alice"), Arrays.asList("oxide.pets", "-oxide.fly"));
+        tracker.statuses().sendPermissions(session("Alice"), Arrays.asList("oxide.pets", "-oxide.fly"));
+        tracker.statuses().sendPermissions(session("Alice"), Arrays.asList("oxide.pets", "-oxide.fly"));
         step("alice is sent her permissions, twice the same");
 
-        tracker.setPetViewers(session("Alice"), sessions("Bob", "Alice"));
+        tracker.pets().setViewers(session("Alice"), sessions("Bob", "Alice"));
         send("alice", ChannelProtocol.petState(32, 0, -64, 64, -3, ChannelProtocol.PET_SITTING));
         step("bob is near alice's pet, and it sits");
         send("alice", ChannelProtocol.petState(0, ChannelProtocol.MAX_PET_OFFSET + 1, 0, 0, 0, 0));
@@ -183,44 +183,44 @@ class TranscriptTest
 
         connect("carol", carol);
         step("carol joins, seen by nobody yet");
-        tracker.setSeenBy(session("Alice"), sessions("Bob", "Carol"));
+        tracker.visibility().setSeenBy(session("Alice"), sessions("Bob", "Carol"));
         step("carol can see alice");
-        tracker.setSeenBy(session("Bob"), sessions("Alice", "Carol"));
+        tracker.visibility().setSeenBy(session("Bob"), sessions("Alice", "Carol"));
         step("carol can see bob");
-        tracker.setPetViewers(session("Alice"), sessions("Bob", "Carol"));
+        tracker.pets().setViewers(session("Alice"), sessions("Bob", "Carol"));
         step("carol is near alice's pet");
-        tracker.setSeenBy(session("Carol"), sessions("Alice", "Bob"));
+        tracker.visibility().setSeenBy(session("Carol"), sessions("Alice", "Bob"));
         send("carol", ChannelProtocol.clientStatus("Tester", "2", ChannelProtocol.FLAG_CLASSIC_WALK, ""));
-        tracker.setAllowedFlags(session("Carol"), OxidePermissions.allowedFlags(true, false));
+        tracker.statuses().setAllowedFlags(session("Carol"), OxidePermissions.allowedFlags(true, false));
         step("carol walks classic on another client");
 
         List<ChannelProtocol.Listed> online = Arrays.asList(new ChannelProtocol.Listed("Alice", ""),
                 new ChannelProtocol.Listed("Bob", "§cBobby"), new ChannelProtocol.Listed("Carol", ""),
                 new ChannelProtocol.Listed("Dave", ""));
-        tracker.setPlayerList(session("Carol"), online);
-        tracker.setPlayerList(session("Carol"), online);
+        tracker.playerLists().set(session("Carol"), online);
+        tracker.playerLists().set(session("Carol"), online);
         step("carol is sent the player list, twice the same");
-        tracker.pingAll();
+        tracker.playerLists().pingAll();
         step("everyone is pinged");
 
-        tracker.setMaySpeak(session("Alice"), true);
+        tracker.voice().setMaySpeak(session("Alice"), true);
         step("alice may speak");
         send("bob", ChannelProtocol.voiceState(true));
         step("bob, not on Oxide, turns voice chat on");
         send("alice", ChannelProtocol.voiceState(true));
         step("alice turns voice chat on");
-        tracker.setVoiceSettings(ConnectionTracker.VoiceSettings.OFF);
+        tracker.voice().setSettings(VoiceSettings.OFF);
         step("the server turns voice chat off");
 
         send("alice", ChannelProtocol.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1.0", ChannelProtocol.FLAG_CLASSIC_WALK, "Bo"));
         step("alice puts her pet away");
         send("alice", ChannelProtocol.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1.0", kitten, "Bo"));
         step("alice takes it out again");
-        tracker.setAllowedFlags(session("Alice"), 0);
+        tracker.statuses().setAllowedFlags(session("Alice"), 0);
         step("alice loses her permissions");
-        tracker.setSeenBy(session("Alice"), sessions("Bob"));
+        tracker.visibility().setSeenBy(session("Alice"), sessions("Bob"));
         step("carol can no longer see alice");
-        tracker.setSeenBy(session("Bob"), sessions("Alice"));
+        tracker.visibility().setSeenBy(session("Bob"), sessions("Alice"));
         step("carol can no longer see bob");
         send("bob", ChannelProtocol.emoteStop());
         step("bob stops waving");

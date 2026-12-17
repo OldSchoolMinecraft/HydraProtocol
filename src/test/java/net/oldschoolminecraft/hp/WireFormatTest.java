@@ -168,16 +168,16 @@ class WireFormatTest
         line("listed.with", new ChannelProtocol.Listed("A", "").with(4, 40000) + " / "
                 + new ChannelProtocol.Listed("A", "", 4, 9).with(4, 9));
         line("hydraBits", PlayerHandler.isHydraClient(new boolean[] { false, false, false, false, false, true, false, true }));
-        line("voiceSettings", describe(new ConnectionTracker.VoiceSettings(true, -3, 1)) + " "
-                + describe(new ConnectionTracker.VoiceSettings(true, 99999, 99999)) + " "
-                + describe(ConnectionTracker.VoiceSettings.OFF));
+        line("voiceSettings", describe(new VoiceSettings(true, -3, 1)) + " "
+                + describe(new VoiceSettings(true, 99999, 99999)) + " "
+                + describe(VoiceSettings.OFF));
         line("fit", ChannelProtocol.fit("aé✨😀b", 6) + "|" + ChannelProtocol.fit("aé✨😀b", 10));
         line("utf8", new String("✨".getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8));
 
         Golden.check("wire-rules.txt", out.toString());
     }
 
-    private static String describe(ConnectionTracker.VoiceSettings voice)
+    private static String describe(VoiceSettings voice)
     {
         return voice.enabled + "/" + voice.range + "/" + voice.maxBitrate;
     }

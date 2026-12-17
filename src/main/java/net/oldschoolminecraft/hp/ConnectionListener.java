@@ -103,7 +103,7 @@ public class ConnectionListener extends Thread
                 ChannelProtocol.Frame hello = ChannelProtocol.readFrame(in, ChannelProtocol.MAX_HELLO_FRAME);
                 if (hello == null || hello.type != ChannelProtocol.HELLO) throw new IOException("expected HELLO");
                 String token = ChannelProtocol.readString(hello.body(), ChannelProtocol.MAX_TOKEN);
-                ChannelPlayer player = tracker.claim(token);
+                ChannelPlayer player = tracker.tokens().claim(token);
                 if (player == null) throw new IOException("unknown or expired token");
                 stream.setReadTimeout(0);
                 session = new HydraSession(player, multiplexer, stream);
@@ -175,7 +175,7 @@ public class ConnectionListener extends Thread
             DataInputStream in = new DataInputStream(new BufferedInputStream(stream.getInputStream()));
             ChannelProtocol.Frame hello = ChannelProtocol.readFrame(in, VoiceProtocol.MAX_FRAME);
             if (hello == null || hello.type != VoiceProtocol.HELLO) throw new IOException("expected VOICE_HELLO");
-            if (!tracker.voiceSettings().enabled) throw new IOException("voice chat is off");
+            if (!tracker.voice().settings().enabled) throw new IOException("voice chat is off");
             stream.setReadTimeout(0);
             stream.setWeight(VOICE_WEIGHT);
             session.attachVoice(stream);

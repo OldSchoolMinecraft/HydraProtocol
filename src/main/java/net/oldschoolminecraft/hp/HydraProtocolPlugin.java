@@ -48,6 +48,8 @@ public class HydraProtocolPlugin extends JavaPlugin
     /** Whether voice chat needs oxide.voice.speak, and the players muted in it, by lower-case name. */
     private volatile boolean voiceNeedsPermission;
     private final Set<String> voiceMuted = java.util.Collections.synchronizedSet(new LinkedHashSet<>());
+    /** The blocked pet name each channel's player was last told of, so they are told once. Server thread only. */
+    private final Map<HydraSession, String> warnedPetNames = new java.util.WeakHashMap<>();
 
     @Override
     public void onEnable()
@@ -60,7 +62,7 @@ public class HydraProtocolPlugin extends JavaPlugin
         getServer().getPluginManager().registerEvents(new PlayerHandler(this), this);
         // Expired tokens of players who never opened their channel, every minute.
         sweepTask = getServer().getScheduler().scheduleAsyncRepeatingTask(this, () -> {
-            if (tracker != null) tracker.sweep();
+            if (tracker != null) tracker.tokens().sweep();
         }, 1200L, 1200L);
         // A permission given or taken while a player is on reaches their client at the next check.
         // PermissionsEx is read on the server thread, as its own commands do.
@@ -77,7 +79,7 @@ public class HydraProtocolPlugin extends JavaPlugin
                 LIST_TICKS, LIST_TICKS);
         // Sending never blocks, and the answers are timed on the channels' own threads.
         pingTask = getServer().getScheduler().scheduleAsyncRepeatingTask(this, () -> {
-            if (tracker != null) tracker.pingAll();
+            if (tracker != null) tracker.playerLists().pingAll();
         }, 20L, PING_TICKS);
 
         System.out.println("HydraProtocol enabled (permissions from "
@@ -95,12 +97,12 @@ public class HydraProtocolPlugin extends JavaPlugin
         tracker = new ConnectionTracker(lifetime, TimeUnit.SECONDS);
         loadVoiceSettings();
         // Nobody is told of a player before `updateViewers` has named who can see them.
-        tracker.setSeenByDefault(false);
+        tracker.visibility().setSeenByDefault(false);
         // A channel is welcomed on its own thread; its permissions are read on the server's.
         tracker.setAttachListener(session ->
                 getServer().getScheduler().scheduleSyncDelayedTask(this, () -> sendPermissions(session)));
         // A pet's name arrives on its channel's thread; the chat filter is asked on the server's.
-        tracker.setPetNameChecker(session ->
+        tracker.pets().setNameChecker(session ->
                 getServer().getScheduler().scheduleSyncDelayedTask(this, () -> checkPetName(session)));
 
         if (advertisedHost.isEmpty() || advertisedHost.equals(PluginConfig.UNSET_HOST)
@@ -136,13 +138,13 @@ public class HydraProtocolPlugin extends JavaPlugin
         voiceMuted.clear();
         for (String name : config.getStringList("voice.muted", new ArrayList<>()))
             voiceMuted.add(name.toLowerCase(Locale.ROOT));
-        tracker.setVoiceSettings(new ConnectionTracker.VoiceSettings(enabled, range, bitrate));
+        tracker.voice().setSettings(new VoiceSettings(enabled, range, bitrate));
     }
 
     /** Whether a player's voice is passed on: voice chat is on, they hold the node if one is needed, and nobody muted them. */
     private boolean maySpeak(Player player)
     {
-        return tracker.voiceSettings().enabled
+        return tracker.voice().settings().enabled
                 && (!voiceNeedsPermission || permissions.has(player, OxidePermissions.VOICE_SPEAK))
                 && !voiceMuted.contains(player.getName().toLowerCase(Locale.ROOT));
     }
@@ -157,11 +159,11 @@ public class HydraProtocolPlugin extends JavaPlugin
         if (session.isClosed() || !(session.getPlayer() instanceof BukkitChannelPlayer)) return;
         org.bukkit.entity.Player player = ((BukkitChannelPlayer) session.getPlayer()).getPlayer();
         if (!player.isOnline()) return;
-        tracker.sendPermissions(session, permissions.oxideNodes(player));
-        tracker.setAllowedFlags(session, OxidePermissions.allowedFlags(
+        tracker.statuses().sendPermissions(session, permissions.oxideNodes(player));
+        tracker.statuses().setAllowedFlags(session, OxidePermissions.allowedFlags(
                 permissions.has(player, OxidePermissions.CLASSIC_WALK),
                 permissions.has(player, OxidePermissions.PETS)));
-        tracker.setMaySpeak(session, maySpeak(player));
+        tracker.voice().setMaySpeak(session, maySpeak(player));
         // The filter's rules and the player's standing with it may have changed since the name was given.
         checkPetName(session);
     }
@@ -175,15 +177,14 @@ public class HydraProtocolPlugin extends JavaPlugin
         if (session.isClosed() || !(session.getPlayer() instanceof BukkitChannelPlayer)) return;
         org.bukkit.entity.Player player = ((BukkitChannelPlayer) session.getPlayer()).getPlayer();
         if (!player.isOnline()) return;
-        tracker.checkPetName(session, name -> {
+        tracker.pets().checkName(session, name -> {
             if (petNames.allows(player, name))
             {
-                session.warnedPetName = null;
+                warnedPetNames.remove(session);
                 return true;
             }
-            if (!name.equals(session.warnedPetName))
+            if (!name.equals(warnedPetNames.put(session, name)))
             {
-                session.warnedPetName = name;
                 player.sendMessage(ChatColor.RED + "Your pet's name is not shown to other players: it contains blocked words.");
                 System.out.println("[HydraProtocol] " + player.getName() + "'s pet name was blocked by the chat filter: " + name);
             }
@@ -217,14 +218,14 @@ public class HydraProtocolPlugin extends JavaPlugin
             players[i] = playerOf(sessions.get(i));
             if (players[i] != null) places[i] = players[i].getLocation();
         }
-        ConnectionTracker.VoiceSettings voice = tracker.voiceSettings();
+        VoiceSettings voice = tracker.voice().settings();
         double voiceRange = voice.range;
         for (int i = 0; i < players.length; i++)
         {
             List<HydraSession> seenBy = new ArrayList<>();
             List<HydraSession> near = new ArrayList<>();
             List<HydraSession> hearing = new ArrayList<>();
-            boolean pet = players[i] != null && tracker.sharesPet(sessions.get(i));
+            boolean pet = players[i] != null && tracker.statuses().sharesPet(sessions.get(i));
             for (int j = 0; players[i] != null && j < players.length; j++)
             {
                 if (j == i || players[j] == null || !players[j].canSee(players[i])) continue;
@@ -238,9 +239,9 @@ public class HydraProtocolPlugin extends JavaPlugin
                     hearing.add(sessions.get(j));
             }
             // Who sees them first: a player is told of a pet before they are told where it is.
-            tracker.setSeenBy(sessions.get(i), seenBy);
-            tracker.setPetViewers(sessions.get(i), near);
-            tracker.setVoiceListeners(sessions.get(i), hearing);
+            tracker.visibility().setSeenBy(sessions.get(i), seenBy);
+            tracker.pets().setViewers(sessions.get(i), near);
+            tracker.voice().setListeners(sessions.get(i), hearing);
         }
     }
 
@@ -261,7 +262,7 @@ public class HydraProtocolPlugin extends JavaPlugin
             for (Player player : online)
                 if (player == viewer || viewer.canSee(player))
                     listed.add(new ChannelProtocol.Listed(player.getName(), displayName(player)));
-            tracker.setPlayerList(session, listed);
+            tracker.playerLists().set(session, listed);
         }
     }
 
@@ -342,7 +343,7 @@ public class HydraProtocolPlugin extends JavaPlugin
                     ? ChatColor.GREEN + "listening on " + listener.getLocalAddress()
                     : ChatColor.RED + "disabled")
                     + ChatColor.GRAY + ", " + tracker.sessionCount() + " client(s) connected");
-            ConnectionTracker.VoiceSettings voice = tracker.voiceSettings();
+            VoiceSettings voice = tracker.voice().settings();
             sender.sendMessage(ChatColor.GRAY + "Voice chat: " + (voice.enabled
                     ? ChatColor.GREEN + "on" + ChatColor.GRAY + ", range " + (voice.range == 0 ? "whole world" : voice.range + " blocks")
                             + ", up to " + voice.maxBitrate / 1000 + " kbit/s" + (voiceNeedsPermission ? ", needs " + OxidePermissions.VOICE_SPEAK : "")
@@ -350,11 +351,12 @@ public class HydraProtocolPlugin extends JavaPlugin
             long now = System.nanoTime();
             for (HydraSession session : tracker.sessions())
             {
-                String voiceState = !session.voiceListening ? "voice off"
-                        : !session.maySpeak ? "voice on, muted"
-                        : now - session.lastSpokeNanos < TimeUnit.SECONDS.toNanos(1) ? "speaking" : "voice on";
-                long dropped = session.voiceDropped.get();
-                int ping = tracker.pingOf(session.getPlayer().getName());
+                VoiceRelay relay = tracker.voice();
+                String voiceState = !relay.isListening(session) ? "voice off"
+                        : !relay.maySpeak(session) ? "voice on, muted"
+                        : now - relay.lastSpokeNanos(session) < TimeUnit.SECONDS.toNanos(1) ? "speaking" : "voice on";
+                long dropped = session.voiceFramesDropped();
+                int ping = tracker.playerLists().pingOf(session.getPlayer().getName());
                 sender.sendMessage(ChatColor.GRAY + " " + session.getPlayer().getName() + ": "
                         + (session.getClient() == null ? "unknown client" : session.getClient())
                         + (ping == ChannelProtocol.UNKNOWN_PING ? "" : ", " + ping + " ms")
@@ -380,7 +382,7 @@ public class HydraProtocolPlugin extends JavaPlugin
             {
                 Player player = playerOf(session);
                 if (player != null && player.getName().equalsIgnoreCase(args[1]))
-                    tracker.setMaySpeak(session, maySpeak(player));
+                    tracker.voice().setMaySpeak(session, maySpeak(player));
             }
             sender.sendMessage((changed ? ChatColor.GREEN : ChatColor.YELLOW) + args[1]
                     + (mute ? (changed ? " is now muted in voice chat" : " was already muted in voice chat")

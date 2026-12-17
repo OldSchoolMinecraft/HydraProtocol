@@ -106,10 +106,10 @@ import java.util.List;
  * see the owner can make anything of. {@code yaw} and {@code pitch} are where it looks, in 256ths
  * of a turn; the bits are {@link #PET_SITTING} and the rest. The server does not move pets. It
  * passes a state on, while the player's pet is one the others are told of, to the players the
- * plugin names ({@code ConnectionTracker.setPetViewers}): those near the owner who can see them,
+ * plugin names ({@code PetRelay.setViewers}): those near the owner who can see them,
  * so not to anyone a vanished owner is hidden from. A state further than
  * {@link #MAX_PET_OFFSET} from the owner is dropped, and so are more than
- * {@code ConnectionTracker.MAX_PET_STATES_PER_SECOND} a second.
+ * {@code PetRelay.MAX_STATES_PER_SECOND} a second.
  *
  * This class is kept free of Bukkit types so it can be tested on its own; the Rust client mirrors
  * it in {@code crates/oxide-client/src/net/hydra/channel.rs}.

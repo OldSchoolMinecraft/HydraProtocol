@@ -101,7 +101,7 @@ class ChannelTest
 
     Client connect(FakePlayer player) throws Exception
     {
-        Client client = new Client(listener.getLocalPort(), tracker.issueToken(player));
+        Client client = new Client(listener.getLocalPort(), tracker.tokens().issue(player));
         clients.add(client);
         ChannelProtocol.Frame welcome = client.next();
         assertNotNull(welcome);
@@ -174,22 +174,22 @@ class ChannelTest
     void tokensAreSingleUseAndBoundToOnlinePlayers()
     {
         FakePlayer alice = new FakePlayer("Alice", 1);
-        String first = tracker.issueToken(alice);
-        String second = tracker.issueToken(alice);
+        String first = tracker.tokens().issue(alice);
+        String second = tracker.tokens().issue(alice);
         assertNotEquals(first, second);
-        assertNull(tracker.claim(first), "a newer token replaces the older one");
-        assertSame(alice, tracker.claim(second));
-        assertNull(tracker.claim(second), "tokens are single-use");
+        assertNull(tracker.tokens().claim(first), "a newer token replaces the older one");
+        assertSame(alice, tracker.tokens().claim(second));
+        assertNull(tracker.tokens().claim(second), "tokens are single-use");
 
-        String third = tracker.issueToken(alice);
+        String third = tracker.tokens().issue(alice);
         alice.online = false;
-        assertNull(tracker.claim(third));
-        assertNull(tracker.claim("not a token"));
+        assertNull(tracker.tokens().claim(third));
+        assertNull(tracker.tokens().claim("not a token"));
 
         ConnectionTracker shortLived = new ConnectionTracker(0, TimeUnit.SECONDS);
         alice.online = true;
-        String expired = shortLived.issueToken(alice);
-        assertNull(shortLived.claim(expired));
+        String expired = shortLived.tokens().issue(alice);
+        assertNull(shortLived.tokens().claim(expired));
     }
 
     @Test
@@ -281,7 +281,7 @@ class ChannelTest
         Client b = connect(bob);
         a.send(ChannelProtocol.emotePlay("one", "{}"));
         a.send(ChannelProtocol.emotePlay("two", "{}"));
-        Thread.sleep(TimeUnit.NANOSECONDS.toMillis(ConnectionTracker.MIN_PLAY_INTERVAL_NANOS) + 50);
+        Thread.sleep(TimeUnit.NANOSECONDS.toMillis(EmoteRelay.MIN_PLAY_INTERVAL_NANOS) + 50);
         a.send(ChannelProtocol.emotePlay("three", "{}"));
 
         DataInputStream first = b.next().body();
@@ -373,7 +373,7 @@ class ChannelTest
     /** What the plugin does for a player who holds oxide.special.classicwalk. */
     void allowClassicWalk(String name)
     {
-        tracker.setAllowedFlags(session(name), ChannelProtocol.FLAG_CLASSIC_WALK);
+        tracker.statuses().setAllowedFlags(session(name), ChannelProtocol.FLAG_CLASSIC_WALK);
     }
 
     @Test
@@ -395,7 +395,7 @@ class ChannelTest
         assertStatus(b.next(), 31, ChannelProtocol.FLAG_CLASSIC_WALK);
         // Checking again changes nothing; taking the permission away turns it off for Bob.
         allowClassicWalk("Alice");
-        tracker.setAllowedFlags(session("Alice"), 0);
+        tracker.statuses().setAllowedFlags(session("Alice"), 0);
         assertStatus(b.next(), 31, 0);
 
         // The permission alone, with the setting off, shows nothing either.
@@ -428,19 +428,19 @@ class ChannelTest
         assertEquals(ChannelProtocol.EMOTE_PLAY, b.next().type);
 
         // oxide.pets alone shows the pet and not the walk.
-        tracker.setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(false, true));
+        tracker.statuses().setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(false, true));
         assertStatus(b.next(), 71, kitten);
         // She picks another, grown: the others are told of the change.
         a.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(64) | ChannelProtocol.FLAG_CLASSIC_WALK));
         assertStatus(b.next(), 71, pet(64));
         // Both permissions show both; the walk's alone hides the pet again.
-        tracker.setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(true, true));
+        tracker.statuses().setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(true, true));
         assertStatus(b.next(), 71, pet(64) | ChannelProtocol.FLAG_CLASSIC_WALK);
-        tracker.setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(true, false));
+        tracker.statuses().setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(true, false));
         assertStatus(b.next(), 71, ChannelProtocol.FLAG_CLASSIC_WALK);
 
         // Young with no pet says nothing: Alice hears of Bob only once he has one.
-        tracker.setAllowedFlags(session("Bob"), OxidePermissions.allowedFlags(false, true));
+        tracker.statuses().setAllowedFlags(session("Bob"), OxidePermissions.allowedFlags(false, true));
         b.send(ChannelProtocol.clientStatus(CLIENT, "1", ChannelProtocol.FLAG_PET_YOUNG));
         b.send(ChannelProtocol.emotePlay("clap", "{}"));
         assertEquals(ChannelProtocol.EMOTE_PLAY, a.next().type);
@@ -456,7 +456,7 @@ class ChannelTest
     {
         FakePlayer alice = new FakePlayer("Alice", 81);
         Client a = connect(alice);
-        tracker.setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(false, true));
+        tracker.statuses().setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(false, true));
         a.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(16)));
         a.send(ChannelProtocol.emotePlay("sit", "{}"));
         Thread.sleep(150);
@@ -509,7 +509,7 @@ class ChannelTest
         Client a = connect(alice);
         Client b = connect(bob);
         Client c = connect(carol);
-        tracker.setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(false, true));
+        tracker.statuses().setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(false, true));
         a.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(3)));
         assertStatus(b.next(), 111, pet(3));
         assertStatus(c.next(), 111, pet(3));
@@ -518,7 +518,7 @@ class ChannelTest
         a.send(petAt(32, 0, -64, ChannelProtocol.PET_SITTING));
         renamePet(a, 111, pet(3), "one", b, c);
         // Bob is near Alice and sees her; Carol is not. He is told where the pet is now.
-        tracker.setPetViewers(session("Alice"), Collections.singletonList(session("Bob")));
+        tracker.pets().setViewers(session("Alice"), Collections.singletonList(session("Bob")));
         assertPetState(b.next(), 111, 32, 0, -64, ChannelProtocol.PET_SITTING);
         // It moves: he is told, and she is not.
         a.send(petAt(40, 0, -64, 0));
@@ -526,24 +526,24 @@ class ChannelTest
         renamePet(a, 111, pet(3), "two", b, c);
 
         // Alice vanishes from Bob: named again without him, he hears no more of where the pet is.
-        tracker.setPetViewers(session("Alice"), Collections.<HydraSession>emptyList());
+        tracker.pets().setViewers(session("Alice"), Collections.<HydraSession>emptyList());
         a.send(petAt(48, 0, -64, 0));
         renamePet(a, 111, pet(3), "three", b, c);
         // A pet further from its owner than a pet goes is nobody's to be told of.
-        tracker.setPetViewers(session("Alice"), Collections.singletonList(session("Bob")));
+        tracker.pets().setViewers(session("Alice"), Collections.singletonList(session("Bob")));
         assertPetState(b.next(), 111, 48, 0, -64, 0);
         a.send(petAt(ChannelProtocol.MAX_PET_OFFSET + 1, 0, 0, 0));
         a.send(petAt(0, -ChannelProtocol.MAX_PET_OFFSET - 1, 0, 0));
         renamePet(a, 111, pet(3), "four", b, c);
         // She shows herself to both: Carol, newly among them, is told where it last was, and Bob
         // is not told again. Alice herself is never told of her own.
-        tracker.setPetViewers(session("Alice"), Arrays.asList(session("Bob"), session("Carol"), session("Alice")));
+        tracker.pets().setViewers(session("Alice"), Arrays.asList(session("Bob"), session("Carol"), session("Alice")));
         assertPetState(c.next(), 111, 48, 0, -64, 0);
         a.send(petAt(ChannelProtocol.MAX_PET_OFFSET, 8, -ChannelProtocol.MAX_PET_OFFSET, ChannelProtocol.PET_STILL));
         assertPetState(b.next(), 111, ChannelProtocol.MAX_PET_OFFSET, 8, -ChannelProtocol.MAX_PET_OFFSET, ChannelProtocol.PET_STILL);
         assertPetState(c.next(), 111, ChannelProtocol.MAX_PET_OFFSET, 8, -ChannelProtocol.MAX_PET_OFFSET, ChannelProtocol.PET_STILL);
         // Nothing of it reached Alice: the next she hears is Bob's.
-        tracker.setAllowedFlags(session("Bob"), OxidePermissions.allowedFlags(false, true));
+        tracker.statuses().setAllowedFlags(session("Bob"), OxidePermissions.allowedFlags(false, true));
         b.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(16)));
         assertStatus(a.next(), 112, pet(16));
     }
@@ -564,13 +564,13 @@ class ChannelTest
         Client a = connect(alice);
         Client b = connect(bob);
         Client c = connect(carol);
-        tracker.setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(true, true));
-        tracker.setAllowedFlags(session("Carol"), OxidePermissions.allowedFlags(true, true));
+        tracker.statuses().setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(true, true));
+        tracker.statuses().setAllowedFlags(session("Carol"), OxidePermissions.allowedFlags(true, true));
         int walking = pet(3) | ChannelProtocol.FLAG_CLASSIC_WALK;
 
         // Alice is hidden from Bob: her pet, its name, her walk and her emote reach Carol alone.
-        tracker.setSeenBy(session("Alice"), Collections.singletonList(session("Carol")));
-        tracker.setPetViewers(session("Alice"), Arrays.asList(session("Bob"), session("Carol")));
+        tracker.visibility().setSeenBy(session("Alice"), Collections.singletonList(session("Carol")));
+        tracker.pets().setViewers(session("Alice"), Arrays.asList(session("Bob"), session("Carol")));
         a.send(ChannelProtocol.clientStatus(CLIENT, "1", walking, "Tibbles"));
         a.send(petAt(32, 0, 0, ChannelProtocol.PET_SITTING));
         a.send(ChannelProtocol.emotePlay("wave", "{}"));
@@ -584,13 +584,13 @@ class ChannelTest
         assertStatus(a.next(), 143, pet(16));
 
         // She shows herself: Bob is told what Carol knows, and Carol is not told again.
-        tracker.setSeenBy(session("Alice"), Arrays.asList(session("Carol"), session("Bob")));
+        tracker.visibility().setSeenBy(session("Alice"), Arrays.asList(session("Carol"), session("Bob")));
         assertStatus(b.next(), 141, walking, "Tibbles");
         assertEmote(b.next(), ChannelProtocol.EMOTE_PLAY, 141);
         assertPetState(b.next(), 141, 32, 0, 0, ChannelProtocol.PET_SITTING);
 
         // She hides from everyone: both forget her pet, her walk and her emote.
-        tracker.setSeenBy(session("Alice"), Collections.<HydraSession>emptyList());
+        tracker.visibility().setSeenBy(session("Alice"), Collections.<HydraSession>emptyList());
         for (Client client : new Client[] { b, c })
         {
             assertStatus(client.next(), 141, 0);
@@ -606,7 +606,7 @@ class ChannelTest
         assertEmote(a.next(), ChannelProtocol.EMOTE_PLAY, 142);
         assertEmote(c.next(), ChannelProtocol.EMOTE_PLAY, 142);
         // Seen by Bob again, he is told of her as she is now. Carol still hears nothing of her.
-        tracker.setSeenBy(session("Alice"), Collections.singletonList(session("Bob")));
+        tracker.visibility().setSeenBy(session("Alice"), Collections.singletonList(session("Bob")));
         assertStatus(b.next(), 141, pet(64), "Mini");
         assertEmote(b.next(), ChannelProtocol.EMOTE_PLAY, 141);
         assertPetState(b.next(), 141, -32, 0, 0, 0);
@@ -622,31 +622,31 @@ class ChannelTest
     void nobodyIsToldOfAPlayerBeforeTheirViewersAreNamed() throws Exception
     {
         // As the plugin sets it: who sees a player is the server's to say, and until it has, nobody.
-        tracker.setSeenByDefault(false);
+        tracker.visibility().setSeenByDefault(false);
         FakePlayer alice = new FakePlayer("Alice", 151);
         FakePlayer bob = new FakePlayer("Bob", 152);
         Client a = connect(alice);
-        tracker.setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(false, true));
+        tracker.statuses().setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(false, true));
         a.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(3)));
         a.send(ChannelProtocol.emotePlay("wave", "{}"));
         Thread.sleep(150);
         // Bob joins and is told nothing yet, nor is Alice of him.
         Client b = connect(bob);
-        tracker.setAllowedFlags(session("Bob"), OxidePermissions.allowedFlags(false, true));
+        tracker.statuses().setAllowedFlags(session("Bob"), OxidePermissions.allowedFlags(false, true));
         b.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(16)));
         b.send(petAt(8, 0, 8, 0));
         Thread.sleep(150);
         // The server names who sees whom: each is told of the other then. Bob, who is near
         // Alice, is told of her pet, of her emote and of no place, as her client gave none;
         // Alice is not near Bob's pet, and is told of it and not where it is.
-        tracker.setSeenBy(session("Alice"), Collections.singletonList(session("Bob")));
-        tracker.setPetViewers(session("Alice"), Collections.singletonList(session("Bob")));
-        tracker.setSeenBy(session("Bob"), Collections.singletonList(session("Alice")));
+        tracker.visibility().setSeenBy(session("Alice"), Collections.singletonList(session("Bob")));
+        tracker.pets().setViewers(session("Alice"), Collections.singletonList(session("Bob")));
+        tracker.visibility().setSeenBy(session("Bob"), Collections.singletonList(session("Alice")));
         assertStatus(b.next(), 151, pet(3));
         assertEmote(b.next(), ChannelProtocol.EMOTE_PLAY, 151);
         assertStatus(a.next(), 152, pet(16));
         // She comes near: now where it is, too.
-        tracker.setPetViewers(session("Bob"), Collections.singletonList(session("Alice")));
+        tracker.pets().setViewers(session("Bob"), Collections.singletonList(session("Alice")));
         assertPetState(a.next(), 152, 8, 0, 8, 0);
     }
 
@@ -657,15 +657,15 @@ class ChannelTest
         FakePlayer bob = new FakePlayer("Bob", 122);
         Client a = connect(alice);
         Client b = connect(bob);
-        tracker.setPetViewers(session("Alice"), Collections.singletonList(session("Bob")));
+        tracker.pets().setViewers(session("Alice"), Collections.singletonList(session("Bob")));
 
         // Without oxide.pets Bob hears of neither the pet nor where it is.
         a.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(3) | ChannelProtocol.FLAG_CLASSIC_WALK));
         a.send(petAt(16, 0, 16, 0));
-        tracker.setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(true, false));
+        tracker.statuses().setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(true, false));
         assertStatus(b.next(), 121, ChannelProtocol.FLAG_CLASSIC_WALK);
         // With it he hears of the pet, and then where it is: what her client said before counts.
-        tracker.setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(true, true));
+        tracker.statuses().setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(true, true));
         assertStatus(b.next(), 121, pet(3) | ChannelProtocol.FLAG_CLASSIC_WALK);
         assertPetState(b.next(), 121, 16, 0, 16, 0);
         // She puts it away: where it was is forgotten, and another pet is nowhere until her client says.
@@ -687,14 +687,14 @@ class ChannelTest
         FakePlayer bob = new FakePlayer("Bob", 132);
         Client a = connect(alice);
         Client b = connect(bob);
-        tracker.setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(false, true));
-        tracker.setPetViewers(session("Alice"), Collections.singletonList(session("Bob")));
+        tracker.statuses().setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(false, true));
+        tracker.pets().setViewers(session("Alice"), Collections.singletonList(session("Bob")));
         a.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(3)));
         assertStatus(b.next(), 131, pet(3));
 
         // Twice what a second allows, at once. Bob is sent the newest that waits, so he may be
         // sent fewer than were passed on; the last he hears of is the last that was let by.
-        int flood = ConnectionTracker.MAX_PET_STATES_PER_SECOND * 2;
+        int flood = PetRelay.MAX_STATES_PER_SECOND * 2;
         java.io.ByteArrayOutputStream burst = new java.io.ByteArrayOutputStream();
         for (int i = 1; i <= flood; i++) burst.write(petAt(i, 0, 0, 0));
         a.send(burst.toByteArray());
@@ -711,8 +711,8 @@ class ChannelTest
             last = body.readShort();
             heard++;
         }
-        assertEquals(ConnectionTracker.MAX_PET_STATES_PER_SECOND, last);
-        assertTrue(heard >= 1 && heard <= ConnectionTracker.MAX_PET_STATES_PER_SECOND);
+        assertEquals(PetRelay.MAX_STATES_PER_SECOND, last);
+        assertTrue(heard >= 1 && heard <= PetRelay.MAX_STATES_PER_SECOND);
         // A second on, she is heard again.
         Thread.sleep(1100);
         a.send(petAt(-5, 0, 0, 0));
@@ -732,7 +732,7 @@ class ChannelTest
         a.send(ChannelProtocol.emotePlay("wave", "{}"));
         assertEquals(ChannelProtocol.EMOTE_PLAY, b.next().type);
         // With it, the name comes with the pet, color codes and all.
-        tracker.setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(false, true));
+        tracker.statuses().setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(false, true));
         assertStatus(b.next(), 91, pet(3), "&6Tibbles");
         // Renamed, with the same pet: told again. A name that brings formatting of its own loses it.
         a.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(3), "  \u00a7kMr \u0007Chonks  "));
@@ -757,36 +757,36 @@ class ChannelTest
     void petNamesWaitForTheChatFilter() throws Exception
     {
         List<HydraSession> queued = java.util.Collections.synchronizedList(new ArrayList<>());
-        tracker.setPetNameChecker(queued::add);
+        tracker.pets().setNameChecker(queued::add);
         FakePlayer alice = new FakePlayer("Alice", 101);
         FakePlayer bob = new FakePlayer("Bob", 102);
         Client a = connect(alice);
         Client b = connect(bob);
-        tracker.setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(false, true));
+        tracker.statuses().setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(false, true));
         java.util.function.Predicate<String> filter = name -> !ChannelProtocol.plainPetName(name).toLowerCase().contains("darn");
 
         // The pet shows at once; its name not before the filter has seen it.
         a.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(3), "Tibbles"));
         assertStatus(b.next(), 101, pet(3));
         awaitQueued(queued, 1);
-        tracker.checkPetName(queued.get(0), filter);
+        tracker.pets().checkName(queued.get(0), filter);
         assertStatus(b.next(), 101, pet(3), "Tibbles");
 
         // A name the filter blocks is shown to nobody: the old one goes, and the pet stays.
         a.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(3), "&4D&ca&4r&cn it"));
         assertStatus(b.next(), 101, pet(3));
         awaitQueued(queued, 2);
-        tracker.checkPetName(session("Alice"), filter);
+        tracker.pets().checkName(session("Alice"), filter);
         // Checking again, as the plugin does now and then, changes nothing while the answer is the same.
-        tracker.checkPetName(session("Alice"), filter);
+        tracker.pets().checkName(session("Alice"), filter);
         a.send(ChannelProtocol.emotePlay("wave", "{}"));
         assertEquals(ChannelProtocol.EMOTE_PLAY, b.next().type);
 
         // The filter's rules change: the next check lets it by.
-        tracker.checkPetName(session("Alice"), name -> true);
+        tracker.pets().checkName(session("Alice"), name -> true);
         assertStatus(b.next(), 101, pet(3), "&4D&ca&4r&cn it");
         // And change back: it is taken away again.
-        tracker.checkPetName(session("Alice"), filter);
+        tracker.pets().checkName(session("Alice"), filter);
         assertStatus(b.next(), 101, pet(3));
 
         // No name needs no check.
@@ -870,7 +870,7 @@ class ChannelTest
         allowClassicWalk("Alice");
         a.send(ChannelProtocol.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1.2", ChannelProtocol.FLAG_CLASSIC_WALK));
         assertStatus(b.next(), 141, ChannelProtocol.FLAG_OXIDE | ChannelProtocol.FLAG_CLASSIC_WALK);
-        tracker.setAllowedFlags(session("Alice"), 0);
+        tracker.statuses().setAllowedFlags(session("Alice"), 0);
         assertStatus(b.next(), 141, ChannelProtocol.FLAG_OXIDE);
 
         // Another client cannot claim the mark by asking for the bit.
@@ -898,10 +898,10 @@ class ChannelTest
         assertEquals(ChannelProtocol.EMOTE_PLAY, b.next().type);
 
         // Hidden from Bob, Alice is no longer marked for him; seen again, she is.
-        tracker.setSeenBy(session("Alice"), Collections.emptyList());
+        tracker.visibility().setSeenBy(session("Alice"), Collections.emptyList());
         assertStatus(b.next(), 151, 0);
         assertEquals(ChannelProtocol.EMOTE_STOP, b.next().type);
-        tracker.setSeenBy(session("Alice"), Collections.singletonList(session("Bob")));
+        tracker.visibility().setSeenBy(session("Alice"), Collections.singletonList(session("Bob")));
         assertStatus(b.next(), 151, ChannelProtocol.FLAG_OXIDE);
         assertEquals(ChannelProtocol.EMOTE_PLAY, b.next().type);
     }
@@ -960,10 +960,10 @@ class ChannelTest
         assertEquals("Alice", session.getPlayer().getName());
 
         List<String> staff = Arrays.asList("-oxide.staff.vanish", "oxide.staff.*");
-        tracker.sendPermissions(session, staff);
+        tracker.statuses().sendPermissions(session, staff);
         // The same list again is not re-sent; an empty list, a revocation, is.
-        tracker.sendPermissions(session, new ArrayList<>(staff));
-        tracker.sendPermissions(session, Collections.<String>emptyList());
+        tracker.statuses().sendPermissions(session, new ArrayList<>(staff));
+        tracker.statuses().sendPermissions(session, Collections.<String>emptyList());
 
         ChannelProtocol.Frame first = a.next();
         assertEquals(ChannelProtocol.PERMISSIONS, first.type);
@@ -973,8 +973,8 @@ class ChannelTest
         assertTrue(ChannelProtocol.readPermissions(second.body()).isEmpty());
 
         // A player with none is still told so, once: the client then knows the list has arrived.
-        tracker.sendPermissions(attached.get(1), Collections.<String>emptyList());
-        tracker.sendPermissions(attached.get(1), Collections.<String>emptyList());
+        tracker.statuses().sendPermissions(attached.get(1), Collections.<String>emptyList());
+        tracker.statuses().sendPermissions(attached.get(1), Collections.<String>emptyList());
         a.send(ChannelProtocol.emotePlay("wave", "{}"));
         ChannelProtocol.Frame none = b.next();
         assertEquals(ChannelProtocol.PERMISSIONS, none.type);
@@ -1045,18 +1045,18 @@ class ChannelTest
                 listed("Alice", "", 0),
                 listed("Bob", "~Bobby", ChannelProtocol.FLAG_OXIDE),
                 listed("Carol", "", 0));
-        tracker.setPlayerList(session("Bob"), online);
+        tracker.playerLists().set(session("Bob"), online);
         assertPlayerList(b.next(),
                 listed("Alice", "", ChannelProtocol.FLAG_OXIDE), listed("Bob", "~Bobby", 0), listed("Carol", "", 0));
         // The same list again is not sent; Carol leaving is.
-        tracker.setPlayerList(session("Bob"), online);
-        tracker.setPlayerList(session("Bob"), online.subList(0, 2));
+        tracker.playerLists().set(session("Bob"), online);
+        tracker.playerLists().set(session("Bob"), online.subList(0, 2));
         assertPlayerList(b.next(), listed("Alice", "", ChannelProtocol.FLAG_OXIDE), listed("Bob", "~Bobby", 0));
 
         // Alice's channel ends: she is listed as any other player from then on.
         a.close();
         assertStatus(b.next(), 161, 0);
-        tracker.setPlayerList(session("Bob"), online.subList(0, 2));
+        tracker.playerLists().set(session("Bob"), online.subList(0, 2));
         assertPlayerList(b.next(), listed("Alice", "", 0), listed("Bob", "~Bobby", 0));
     }
 
@@ -1098,25 +1098,25 @@ class ChannelTest
         FakePlayer bob = new FakePlayer("Bob", 172);
         Client a = connect(alice);
         Client b = connect(bob);
-        assertEquals(ChannelProtocol.UNKNOWN_PING, tracker.pingOf("Alice"));
+        assertEquals(ChannelProtocol.UNKNOWN_PING, tracker.playerLists().pingOf("Alice"));
 
         // Both are pinged at once; Alice answers with another id first, which does not count.
-        tracker.pingAll();
+        tracker.playerLists().pingAll();
         int id = pingId(a.next());
         assertEquals(id, pingId(b.next()));
         a.send(ChannelProtocol.ping(id + 1));
         Thread.sleep(30);
         a.send(ChannelProtocol.ping(id));
         long deadline = System.currentTimeMillis() + 5000;
-        while (tracker.pingOf("Alice") == ChannelProtocol.UNKNOWN_PING)
+        while (tracker.playerLists().pingOf("Alice") == ChannelProtocol.UNKNOWN_PING)
         {
             assertTrue(System.currentTimeMillis() < deadline, "Alice's answer was never timed");
             Thread.sleep(10);
         }
-        int ping = tracker.pingOf("Alice");
+        int ping = tracker.playerLists().pingOf("Alice");
         assertTrue(ping >= 30 && ping < 5000, "Alice's ping " + ping);
         // Bob never answers: his ping stays unknown, and so does that of a player with no channel.
-        tracker.setPlayerList(session("Bob"), Arrays.asList(
+        tracker.playerLists().set(session("Bob"), Arrays.asList(
                 new ChannelProtocol.Listed("Alice", ""), new ChannelProtocol.Listed("Bob", ""),
                 new ChannelProtocol.Listed("Carol", "")));
         assertPlayerList(b.next(), new ChannelProtocol.Listed("Alice", "", 0, ping), listed("Bob", "", 0),
@@ -1124,6 +1124,6 @@ class ChannelTest
         // An answer a second time counts for nothing.
         a.send(ChannelProtocol.ping(id));
         Thread.sleep(50);
-        assertEquals(ping, tracker.pingOf("Alice"));
+        assertEquals(ping, tracker.playerLists().pingOf("Alice"));
     }
 }

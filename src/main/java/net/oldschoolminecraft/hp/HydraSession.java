@@ -5,12 +5,12 @@ import net.oldschoolminecraft.tcpmodem.VirtualStream;
 
 import java.io.IOException;
 import java.io.OutputStream;
-import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * One player's open channel: the multiplexer, the stream the protocol runs on, and a writer thread
@@ -33,69 +33,20 @@ public final class HydraSession
     private final AtomicBoolean closed = new AtomicBoolean();
     private final Thread writer;
 
-    /** The flags this client's CLIENT_STATUS asked for; guarded by the tracker. */
-    int requestedFlags;
-    /** The flags this player's permissions let others be told; none until they are checked. Guarded by the tracker. */
-    int allowedFlags;
-    /** What the others were last told: the requested flags that are allowed. Guarded by the tracker. */
-    int publicFlags;
-    /** The pet name this client's CLIENT_STATUS gave, cleaned; empty for none. Guarded by the tracker. */
-    String requestedPetName = "";
-    /** The pet name the chat filter last let by; null when the last one was blocked or none was checked. Guarded by the tracker. */
-    String approvedPetName;
-    /** The pet name the others were last told; empty for none. Guarded by the tracker. */
-    String publicPetName = "";
-    /** A check of the requested pet name is waiting for the server thread. Guarded by the tracker. */
-    boolean petNameCheckQueued;
-    /** The blocked pet name its player was last told of, so they are told once. Server thread only. */
-    String warnedPetName;
-    /** Where this client last said its pet is ({@link ChannelProtocol#readPetState}); null for nowhere. Guarded by the tracker. */
-    byte[] petState;
-    /**
-     * The channels whose players can see this one, and so are told of this player's status and
-     * emotes; null until they are named. Guarded by the tracker.
-     */
-    HydraSession[] seenBy;
-    /** The channels that are told where this player's pet is. Guarded by the tracker. */
-    HydraSession[] petViewers = NOBODY;
-    /** When the second began in which this client's pet states are counted, and how many it has sent in it. Guarded by the tracker. */
-    long petStateWindowNanos;
-    int petStatesInWindow;
-    /** This client's CLIENT_STATUS named it Oxide ({@link ChannelProtocol#OXIDE_CLIENT}). Guarded by the tracker. */
-    boolean oxide;
-    /** What the client said it is, for /hydranet status; null until its CLIENT_STATUS. */
-    volatile String client;
-    /** The permission nodes this client was last sent; null before the first. Guarded by the tracker. */
-    List<String> permissions;
-    /** The player list this client was last sent; null before the first. Guarded by the tracker. */
-    List<ChannelProtocol.Listed> listedPlayers;
-    /** The PING this client was last sent and when, 0 once answered. Guarded by the tracker. */
-    int pingId;
-    long pingSentNanos;
-    /** How long this client takes to answer a PING, smoothed, in milliseconds; unknown before its first answer. Guarded by the tracker. */
-    int ping = ChannelProtocol.UNKNOWN_PING;
-    /** The emote this player is playing, guarded by the tracker. */
-    ActiveEmote activeEmote;
-    /** When this player last started an emote, for the rate limit; guarded by the tracker. */
-    long lastPlayNanos;
+    /** What each relay keeps of this player; see {@link ConnectionTracker} on who guards what. */
+    final Visibility.State visibility = new Visibility.State();
+    final StatusRelay.State status = new StatusRelay.State();
+    final PetRelay.State pet = new PetRelay.State();
+    final EmoteRelay.State emote = new EmoteRelay.State();
+    final PlayerListRelay.State list = new PlayerListRelay.State();
+    final VoiceRelay.State voice = new VoiceRelay.State();
 
-    /** The client has voice chat on (its VOICE_STATE), so it is sent the voices near it. */
-    volatile boolean voiceListening;
-    /** This player's voice is passed on: the plugin's word, from the config, permissions and mutes. */
-    volatile boolean maySpeak;
-    /** What this client's VOICE_CONFIG last said it may do; null before the first. Guarded by the tracker. */
-    Boolean toldMaySpeak;
-    /** The channels near enough to hear this player, named by the plugin. */
-    volatile HydraSession[] voiceListeners = NOBODY;
-    /** When the second began in which this client's voice frames are counted, and how many it sent in it. Voice reader only. */
-    long voiceWindowNanos;
-    int voiceFramesInWindow;
+    /** What the client said it is, for /hydranet status; null until its CLIENT_STATUS. */
+    private volatile String client;
     /** The voice frames this player was not sent because its connection fell behind. */
-    final java.util.concurrent.atomic.AtomicLong voiceDropped = new java.util.concurrent.atomic.AtomicLong();
-    /** When this player's voice was last passed on, for /hydranet status. */
-    volatile long lastSpokeNanos;
+    private final AtomicLong voiceDropped = new AtomicLong();
     /** The voice stream's writer, once the client opened one. */
-    private volatile VoiceOut voice;
+    private volatile VoiceOut voiceOut;
 
     /** Frames of voices waiting for this client: about a third of a second of two voices. Older ones go first. */
     static final int VOICE_OUTBOX = 32;
@@ -106,7 +57,7 @@ public final class HydraSession
         final VirtualStream stream;
         final ArrayBlockingQueue<byte[]> outbox = new ArrayBlockingQueue<>(VOICE_OUTBOX);
         final Thread writer;
-        volatile boolean closed;
+        private volatile boolean closed;
 
         VoiceOut(VirtualStream stream)
         {
@@ -152,20 +103,6 @@ public final class HydraSession
         }
     }
 
-    static final class ActiveEmote
-    {
-        final String id;
-        final String clip;
-        final long startedNanos;
-
-        ActiveEmote(String id, String clip, long startedNanos)
-        {
-            this.id = id;
-            this.clip = clip;
-            this.startedNanos = startedNanos;
-        }
-    }
-
     HydraSession(ChannelPlayer player, SocketMultiplexer multiplexer, VirtualStream stream)
     {
         this.player = player;
@@ -189,6 +126,17 @@ public final class HydraSession
     public String getClient()
     {
         return client;
+    }
+
+    void setClient(String client)
+    {
+        this.client = client;
+    }
+
+    /** The voice frames this player was not sent because its connection fell behind. */
+    public long voiceFramesDropped()
+    {
+        return voiceDropped.get();
     }
 
     public boolean isClosed()
@@ -241,8 +189,8 @@ public final class HydraSession
                 voiceStream.close();
                 return;
             }
-            previous = voice;
-            voice = next;
+            previous = voiceOut;
+            voiceOut = next;
         }
         if (previous != null) previous.close();
         next.writer.start();
@@ -251,14 +199,14 @@ public final class HydraSession
     /** Whether the client has a voice stream open to be sent voices on. */
     public boolean hasVoice()
     {
-        VoiceOut out = voice;
+        VoiceOut out = voiceOut;
         return out != null && !out.closed;
     }
 
     /** Queues another player's voice frame; never blocks, and drops the oldest when behind. */
     public void sendVoice(byte[] frame)
     {
-        VoiceOut out = voice;
+        VoiceOut out = voiceOut;
         if (out != null && !out.closed && !closed.get()) out.send(frame);
     }
 
@@ -292,7 +240,7 @@ public final class HydraSession
         VoiceOut voiceOut;
         synchronized (this)
         {
-            voiceOut = voice;
+            voiceOut = this.voiceOut;
         }
         if (voiceOut != null) voiceOut.close();
         outbox.clear();
