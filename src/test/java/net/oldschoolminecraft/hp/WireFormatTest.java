@@ -59,18 +59,18 @@ class WireFormatTest
         int kitten = ChannelProtocol.FLAG_CLASSIC_WALK | ChannelProtocol.FLAG_PET_YOUNG | 5 << ChannelProtocol.PET_SHIFT;
         String clip = "{\"format\":1,\"name\":\"Wävé ✨\",\"length\":10,\"bones\":{}}";
 
-        bytes("hello", ChannelProtocol.hello("ab"));
-        bytes("hello.longest", ChannelProtocol.hello(repeat("f", ChannelProtocol.MAX_TOKEN)));
+        bytes("hello", ClientMessages.hello("ab"));
+        bytes("hello.longest", ClientMessages.hello(repeat("f", ChannelProtocol.MAX_TOKEN)));
         bytes("welcome", ChannelProtocol.welcome());
-        bytes("clientStatus", ChannelProtocol.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1.0", ChannelProtocol.FLAG_CLASSIC_WALK));
-        bytes("clientStatus.pet", ChannelProtocol.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1.0", kitten, "Bo"));
-        bytes("clientStatus.unicode", ChannelProtocol.clientStatus("Cliént", "2.0-β", -1, "&cWäldchen ✨"));
-        bytes("playerStatus", ChannelProtocol.playerStatus(7, 1));
+        bytes("clientStatus", ClientMessages.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1.0", ChannelProtocol.FLAG_CLASSIC_WALK));
+        bytes("clientStatus.pet", ClientMessages.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1.0", kitten, "Bo"));
+        bytes("clientStatus.unicode", ClientMessages.clientStatus("Cliént", "2.0-β", -1, "&cWäldchen ✨"));
+        bytes("playerStatus", ChannelProtocol.playerStatus(7, 1, ""));
         bytes("playerStatus.pet", ChannelProtocol.playerStatus(7, kitten, "Bo"));
         bytes("playerStatus.server", ChannelProtocol.playerStatus(-1, ChannelProtocol.FLAG_OXIDE | ChannelProtocol.FLAG_VOICE, ""));
-        byte[] state = ChannelProtocol.petState(32, 0, -64, 64, -3, ChannelProtocol.PET_SITTING | ChannelProtocol.PET_STILL);
+        byte[] state = ClientMessages.petState(32, 0, -64, 64, -3, ChannelProtocol.PET_SITTING | ChannelProtocol.PET_STILL);
         bytes("petState", state);
-        bytes("petState.limits", ChannelProtocol.petState(ChannelProtocol.MAX_PET_OFFSET, -ChannelProtocol.MAX_PET_OFFSET, 0, 255, -128, 31));
+        bytes("petState.limits", ClientMessages.petState(ChannelProtocol.MAX_PET_OFFSET, -ChannelProtocol.MAX_PET_OFFSET, 0, 255, -128, 31));
         bytes("petStateOf", ChannelProtocol.petStateOf(7, ChannelProtocol.readPetState(body(state))));
         bytes("playerList.empty", ChannelProtocol.playerList(Collections.<ChannelProtocol.Listed>emptyList()));
         bytes("playerList", ChannelProtocol.playerList(Arrays.asList(
@@ -86,23 +86,23 @@ class WireFormatTest
         digest("playerList.crowd", ChannelProtocol.playerList(crowd));
         bytes("ping", ChannelProtocol.ping(0x01020304));
         bytes("ping.negative", ChannelProtocol.ping(-1));
-        bytes("emotePlay", ChannelProtocol.emotePlay("wave", clip));
+        bytes("emotePlay", ClientMessages.emotePlay("wave", clip));
         bytes("emotePlayed", ChannelProtocol.emotePlayed(42, 1500, "wave", clip));
         digest("emotePlayed.largest", ChannelProtocol.emotePlayed(1, 2, repeat("i", ChannelProtocol.MAX_EMOTE_ID),
                 repeat("{", ChannelProtocol.MAX_CLIP)));
-        bytes("emoteStop", ChannelProtocol.emoteStop());
+        bytes("emoteStop", ClientMessages.emoteStop());
         bytes("emoteStopped", ChannelProtocol.emoteStopped(7));
         bytes("permissions.none", ChannelProtocol.permissions(Collections.<String>emptyList()));
         bytes("permissions", ChannelProtocol.permissions(Arrays.asList("oxide.a", "-oxide.b", "oxide.ü")));
         bytes("voiceConfig", ChannelProtocol.voiceConfig(true, true, 48, 32000));
         bytes("voiceConfig.silent", ChannelProtocol.voiceConfig(true, false, 70000, 6000));
         bytes("voiceConfig.off", ChannelProtocol.voiceConfig(false, true, -5, 0));
-        bytes("voiceState.on", ChannelProtocol.voiceState(true));
-        bytes("voiceState.off", ChannelProtocol.voiceState(false));
+        bytes("voiceState.on", ClientMessages.voiceState(true));
+        bytes("voiceState.off", ClientMessages.voiceState(false));
 
-        bytes("voice.hello", VoiceProtocol.hello());
-        bytes("voice.frame", VoiceProtocol.frame(300, VoiceProtocol.FRAME_END, new byte[] { 1, 2, 3 }));
-        bytes("voice.frame.wraps", VoiceProtocol.frame(65536 + 7, 0, new byte[] { (byte) 0xFF }));
+        bytes("voice.hello", ClientMessages.voiceHello());
+        bytes("voice.frame", ClientMessages.voiceFrame(300, VoiceProtocol.FRAME_END, new byte[] { 1, 2, 3 }));
+        bytes("voice.frame.wraps", ClientMessages.voiceFrame(65536 + 7, 0, new byte[] { (byte) 0xFF }));
         byte[] payload = { 9, 9, 9, 4, 5, 6, 7 };
         bytes("voice.frameOf", VoiceProtocol.frameOf(0x0A0B0C0D, 300, 1, payload, 3, 4));
 
@@ -121,7 +121,7 @@ class WireFormatTest
     {
         int kitten = ChannelProtocol.FLAG_CLASSIC_WALK | ChannelProtocol.FLAG_PET_YOUNG | 5 << ChannelProtocol.PET_SHIFT;
 
-        DataInputStream status = body(ChannelProtocol.clientStatus("Oxide", "1.0", kitten, "  \u0007&cBo§l§ "));
+        DataInputStream status = body(ClientMessages.clientStatus("Oxide", "1.0", kitten, "  \u0007&cBo§l§ "));
         line("read.clientStatus", Wire.readString(status, ChannelProtocol.MAX_CLIENT_STRING) + "|"
                 + Wire.readString(status, ChannelProtocol.MAX_CLIENT_STRING) + "|" + status.readInt() + "|"
                 + ChannelProtocol.readPetName(status));
@@ -132,20 +132,20 @@ class WireFormatTest
         line("read.petName.long", ChannelProtocol.cleanPetName(repeat("ab", 40)));
         line("read.petName.plain", ChannelProtocol.plainPetName("&cB&lo&&z&R!&"));
 
-        line("read.petState", Golden.hex(ChannelProtocol.readPetState(body(ChannelProtocol.petState(-512, 512, 0, 1, 2, 3)))));
-        line("read.petState.far", ChannelProtocol.readPetState(body(ChannelProtocol.petState(0, 513, 0, 0, 0, 0))));
+        line("read.petState", Golden.hex(ChannelProtocol.readPetState(body(ClientMessages.petState(-512, 512, 0, 1, 2, 3)))));
+        line("read.petState.far", ChannelProtocol.readPetState(body(ClientMessages.petState(0, 513, 0, 0, 0, 0))));
         byte[] longer = new Wire.Writer(ChannelProtocol.PET_STATE).writeShort(1).writeShort(2).writeShort(3)
                 .writeBytes(new byte[] { 4, 5, 6, 7, 8 }).toFrame();
         line("read.petState.longer", Golden.hex(ChannelProtocol.readPetState(body(longer))));
 
-        line("read.permissions", ChannelProtocol.readPermissions(body(ChannelProtocol.permissions(Arrays.asList("oxide.a", "-oxide.b")))));
-        line("read.playerList", ChannelProtocol.readPlayerList(body(ChannelProtocol.playerList(Arrays.asList(
+        line("read.permissions", ClientMessages.readPermissions(body(ChannelProtocol.permissions(Arrays.asList("oxide.a", "-oxide.b")))));
+        line("read.playerList", ClientMessages.readPlayerList(body(ChannelProtocol.playerList(Arrays.asList(
                 new ChannelProtocol.Listed("Alice", "", 4, 12), new ChannelProtocol.Listed("Bob", "§cB", 12, 70000))))));
-        DataInputStream emote = body(ChannelProtocol.emotePlay("x", "{✨}"));
+        DataInputStream emote = body(ClientMessages.emotePlay("x", "{✨}"));
         line("read.emotePlay", Wire.readString(emote, ChannelProtocol.MAX_EMOTE_ID) + "|"
                 + Wire.readText(emote, ChannelProtocol.MAX_CLIP));
         VoiceProtocol.Voice voice = VoiceProtocol.readFrame(Wire.readFrame(
-                new ByteArrayInputStream(VoiceProtocol.frame(70000, 1, new byte[] { 7, 8 })), VoiceProtocol.MAX_FRAME));
+                new ByteArrayInputStream(ClientMessages.voiceFrame(70000, 1, new byte[] { 7, 8 })), VoiceProtocol.MAX_FRAME));
         line("read.voice", voice.seq + "|" + voice.flags + "|" + voice.opusLength() + "|" + Golden.hex(voice.payload));
 
         Golden.check("wire-read.txt", out.toString());

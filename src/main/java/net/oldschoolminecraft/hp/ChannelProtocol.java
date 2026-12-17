@@ -98,7 +98,8 @@ import java.util.List;
  * {@code PetRelay.MAX_STATES_PER_SECOND} a second.
  *
  * This class is kept free of Bukkit types so it can be tested on its own; the Rust client mirrors
- * it in {@code crates/oxide-client/src/net/hydra/channel.rs}.
+ * it in {@code crates/oxide-client/src/net/hydra/channel.rs}. It writes what the server sends and
+ * reads what it is sent; the client's half, which the tests speak with, is in the tests.
  */
 public final class ChannelProtocol
 {
@@ -205,19 +206,9 @@ public final class ChannelProtocol
     {
     }
 
-    public static byte[] hello(String token)
-    {
-        return new Wire.Writer(HELLO).writeString(token, MAX_TOKEN).toFrame();
-    }
-
     public static byte[] welcome()
     {
         return new Wire.Writer(WELCOME).toFrame();
-    }
-
-    public static byte[] emotePlay(String id, String clip)
-    {
-        return new Wire.Writer(EMOTE_PLAY).writeString(id, MAX_EMOTE_ID).writeText(clip, MAX_CLIP).toFrame();
     }
 
     public static byte[] emotePlayed(int entityId, int elapsedMillis, String id, String clip)
@@ -230,46 +221,14 @@ public final class ChannelProtocol
                 .toFrame();
     }
 
-    public static byte[] emoteStop()
-    {
-        return new Wire.Writer(EMOTE_STOP).toFrame();
-    }
-
     public static byte[] emoteStopped(int entityId)
     {
         return new Wire.Writer(EMOTE_STOP).writeInt(entityId).toFrame();
     }
 
-    public static byte[] clientStatus(String client, String version, int flags)
-    {
-        return clientStatus(client, version, flags, "");
-    }
-
-    public static byte[] clientStatus(String client, String version, int flags, String petName)
-    {
-        return new Wire.Writer(CLIENT_STATUS)
-                .writeString(client, MAX_CLIENT_STRING)
-                .writeString(version, MAX_CLIENT_STRING)
-                .writeInt(flags)
-                .writeString(petName, MAX_PET_NAME)
-                .toFrame();
-    }
-
-    public static byte[] playerStatus(int entityId, int flags)
-    {
-        return playerStatus(entityId, flags, "");
-    }
-
     public static byte[] playerStatus(int entityId, int flags, String petName)
     {
         return new Wire.Writer(PLAYER_STATUS).writeInt(entityId).writeInt(flags).writeString(petName, MAX_PET_NAME).toFrame();
-    }
-
-    /** A client's pet state: offsets in 32nds of a block, yaw and pitch in 256ths of a turn. */
-    public static byte[] petState(int x, int y, int z, int yaw, int pitch, int bits)
-    {
-        return new Wire.Writer(PET_STATE).writeShort(x).writeShort(y).writeShort(z)
-                .writeByte(yaw).writeByte(pitch).writeByte(bits).toFrame();
     }
 
     /** Another player's pet state, as {@link #readPetState} read it from that player's client. */
@@ -373,20 +332,6 @@ public final class ChannelProtocol
                 .toFrame();
     }
 
-    public static byte[] voiceState(boolean listening)
-    {
-        return new Wire.Writer(VOICE_STATE).writeByte(listening ? VOICE_LISTENING : 0).toFrame();
-    }
-
-    public static List<String> readPermissions(DataInputStream in) throws IOException
-    {
-        int count = in.readUnsignedShort();
-        if (count > MAX_PERMISSIONS) throw new IOException(count + " permission nodes exceed " + MAX_PERMISSIONS);
-        List<String> nodes = new ArrayList<>(count);
-        for (int i = 0; i < count; i++) nodes.add(Wire.readString(in, MAX_PERMISSION));
-        return nodes;
-    }
-
     /** One player in a PLAYER_LIST. */
     public static final class Listed
     {
@@ -463,14 +408,4 @@ public final class ChannelProtocol
         return new Wire.Writer(PING).writeInt(id).toFrame();
     }
 
-    public static List<Listed> readPlayerList(DataInputStream in) throws IOException
-    {
-        int count = in.readUnsignedShort();
-        if (count > MAX_LISTED_PLAYERS) throw new IOException(count + " listed players exceed " + MAX_LISTED_PLAYERS);
-        List<Listed> players = new ArrayList<>(count);
-        for (int i = 0; i < count; i++)
-            players.add(new Listed(Wire.readString(in, MAX_PLAYER_NAME), Wire.readString(in, MAX_DISPLAY_NAME), in.readInt(),
-                    in.readShort()));
-        return players;
-    }
 }

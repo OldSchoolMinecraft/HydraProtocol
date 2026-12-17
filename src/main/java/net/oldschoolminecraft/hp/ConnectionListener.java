@@ -100,11 +100,7 @@ public class ConnectionListener extends Thread
                 if (stream == null) throw new IOException("no stream opened");
                 stream.setReadTimeout((int) HELLO_TIMEOUT_MILLIS);
                 in = new DataInputStream(new BufferedInputStream(stream.getInputStream()));
-                Wire.Frame hello = Wire.readFrame(in, ChannelProtocol.MAX_HELLO_FRAME);
-                if (hello == null || hello.type != ChannelProtocol.HELLO) throw new IOException("expected HELLO");
-                String token = Wire.readString(hello.body(), ChannelProtocol.MAX_TOKEN);
-                ChannelPlayer player = tracker.tokens().claim(token);
-                if (player == null) throw new IOException("unknown or expired token");
+                ChannelPlayer player = readHello(in);
                 stream.setReadTimeout(0);
                 session = new HydraSession(player, multiplexer, stream);
                 System.out.println("[HydraProtocol] Channel open for " + player.getName());
@@ -114,25 +110,38 @@ public class ConnectionListener extends Thread
             tracker.attach(session);
             startVoiceAcceptor(multiplexer, session);
             Wire.Frame frame;
-            while ((frame = Wire.readFrame(in, ChannelProtocol.MAX_FRAME)) != null)
-            {
-                if (session.isClosed()) break;
+            while ((frame = Wire.readFrame(in, ChannelProtocol.MAX_FRAME)) != null && !session.isClosed())
                 tracker.handle(session, frame);
-            }
         } catch (IOException e) {
             String who = session != null ? session.getPlayer().getName() : String.valueOf(socket.getRemoteSocketAddress());
             if (session == null || !session.isClosed())
                 System.out.println("[HydraProtocol] Channel for " + who + " ended: " + e.getMessage());
         } finally {
-            if (session != null)
-            {
-                tracker.detach(session);
-                session.close();
-            } else if (multiplexer != null) {
-                multiplexer.close();
-            } else {
-                closeQuietly(socket);
-            }
+            close(socket, multiplexer, session);
+        }
+    }
+
+    /** The channel's first frame, its HELLO: the player whose token it brings. */
+    private ChannelPlayer readHello(DataInputStream in) throws IOException
+    {
+        Wire.Frame hello = Wire.readFrame(in, ChannelProtocol.MAX_HELLO_FRAME);
+        if (hello == null || hello.type != ChannelProtocol.HELLO) throw new IOException("expected HELLO");
+        ChannelPlayer player = tracker.tokens().claim(Wire.readString(hello.body(), ChannelProtocol.MAX_TOKEN));
+        if (player == null) throw new IOException("unknown or expired token");
+        return player;
+    }
+
+    /** Ends a connection as far as it got: its channel, else its multiplexer, else its socket. */
+    private void close(Socket socket, SocketMultiplexer multiplexer, HydraSession session)
+    {
+        if (session != null)
+        {
+            tracker.detach(session);
+            session.close();
+        } else if (multiplexer != null) {
+            multiplexer.close();
+        } else {
+            closeQuietly(socket);
         }
     }
 

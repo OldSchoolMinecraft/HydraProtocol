@@ -53,7 +53,7 @@ class ChannelTest
             stream = mux.createStream();
             stream.setReadTimeout(5000);
             in = new DataInputStream(new BufferedInputStream(stream.getInputStream()));
-            send(ChannelProtocol.hello(token));
+            send(ClientMessages.hello(token));
         }
 
         void send(byte[] frame) throws IOException
@@ -136,17 +136,17 @@ class ChannelTest
 
         // Exact bytes, so the Rust side can check against the same vector.
         assertArrayEquals(new byte[] { 0, 0, 0, 5, 0x11, 0, 0, 0, 7 }, ChannelProtocol.emoteStopped(7));
-        assertArrayEquals(new byte[] { 0, 0, 0, 5, 0x01, 0, 2, 'a', 'b' }, ChannelProtocol.hello("ab"));
+        assertArrayEquals(new byte[] { 0, 0, 0, 5, 0x01, 0, 2, 'a', 'b' }, ClientMessages.hello("ab"));
         assertArrayEquals(new byte[] { 0, 0, 0, 19, 0x03, 0, 5, 'O', 'x', 'i', 'd', 'e', 0, 3, '1', '.', '0', 0, 0, 0, 1, 0, 0 },
-                ChannelProtocol.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1.0", ChannelProtocol.FLAG_CLASSIC_WALK));
+                ClientMessages.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1.0", ChannelProtocol.FLAG_CLASSIC_WALK));
         // A young pet number 5, called Bo, beside a player who walks classic: 0x0503.
         int kitten = ChannelProtocol.FLAG_CLASSIC_WALK | ChannelProtocol.FLAG_PET_YOUNG | 5 << ChannelProtocol.PET_SHIFT;
         assertArrayEquals(new byte[] { 0, 0, 0, 21, 0x03, 0, 5, 'O', 'x', 'i', 'd', 'e', 0, 3, '1', '.', '0', 0, 0, 5, 3, 0, 2, 'B', 'o' },
-                ChannelProtocol.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1.0", kitten, "Bo"));
-        assertArrayEquals(new byte[] { 0, 0, 0, 11, 0x04, 0, 0, 0, 7, 0, 0, 0, 1, 0, 0 }, ChannelProtocol.playerStatus(7, 1));
+                ClientMessages.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1.0", kitten, "Bo"));
+        assertArrayEquals(new byte[] { 0, 0, 0, 11, 0x04, 0, 0, 0, 7, 0, 0, 0, 1, 0, 0 }, ChannelProtocol.playerStatus(7, 1, ""));
         // A pet a block east of its owner and two north, turned a quarter, looking up a little,
         // sitting still.
-        byte[] state = ChannelProtocol.petState(32, 0, -64, 64, -3, ChannelProtocol.PET_SITTING | ChannelProtocol.PET_STILL);
+        byte[] state = ClientMessages.petState(32, 0, -64, 64, -3, ChannelProtocol.PET_SITTING | ChannelProtocol.PET_STILL);
         assertArrayEquals(new byte[] { 0, 0, 0, 10, 0x05, 0, 32, 0, 0, (byte) 0xFF, (byte) 0xC0, 64, (byte) 0xFD, 17 }, state);
         byte[] read = ChannelProtocol.readPetState(
                 Wire.readFrame(new ByteArrayInputStream(state), ChannelProtocol.MAX_FRAME).body());
@@ -200,7 +200,7 @@ class ChannelTest
         Client a = connect(alice);
         Client b = connect(bob);
 
-        a.send(ChannelProtocol.emotePlay("wave", "{\"clip\":1}"));
+        a.send(ClientMessages.emotePlay("wave", "{\"clip\":1}"));
         Wire.Frame played = b.next();
         assertEquals(ChannelProtocol.EMOTE_PLAY, played.type);
         DataInputStream body = played.body();
@@ -209,13 +209,13 @@ class ChannelTest
         assertEquals("wave", Wire.readString(body, ChannelProtocol.MAX_EMOTE_ID));
         assertEquals("{\"clip\":1}", Wire.readText(body, ChannelProtocol.MAX_CLIP));
 
-        a.send(ChannelProtocol.emoteStop());
+        a.send(ClientMessages.emoteStop());
         Wire.Frame stopped = b.next();
         assertEquals(ChannelProtocol.EMOTE_STOP, stopped.type);
         assertEquals(101, stopped.body().readInt());
 
         // Nothing is echoed back to the sender: the next thing Alice sees is Bob's emote.
-        b.send(ChannelProtocol.emotePlay("clap", "{}"));
+        b.send(ClientMessages.emotePlay("clap", "{}"));
         Wire.Frame toAlice = a.next();
         assertEquals(ChannelProtocol.EMOTE_PLAY, toAlice.type);
         assertEquals(202, toAlice.body().readInt());
@@ -226,7 +226,7 @@ class ChannelTest
     {
         FakePlayer alice = new FakePlayer("Alice", 7);
         Client a = connect(alice);
-        a.send(ChannelProtocol.emotePlay("sit", "{\"loop\":true}"));
+        a.send(ClientMessages.emotePlay("sit", "{\"loop\":true}"));
         Thread.sleep(150);
 
         FakePlayer bob = new FakePlayer("Bob", 8);
@@ -247,7 +247,7 @@ class ChannelTest
         FakePlayer bob = new FakePlayer("Bob", 12);
         Client a = connect(alice);
         Client b = connect(bob);
-        a.send(ChannelProtocol.emotePlay("dance", "{}"));
+        a.send(ClientMessages.emotePlay("dance", "{}"));
         assertEquals(ChannelProtocol.EMOTE_PLAY, b.next().type);
 
         tracker.untrack("alice");
@@ -264,7 +264,7 @@ class ChannelTest
         FakePlayer bob = new FakePlayer("Bob", 22);
         Client a = connect(alice);
         Client b = connect(bob);
-        a.send(ChannelProtocol.emotePlay("wave", "{}"));
+        a.send(ClientMessages.emotePlay("wave", "{}"));
         assertEquals(ChannelProtocol.EMOTE_PLAY, b.next().type);
         a.close();
         Wire.Frame stopped = b.next();
@@ -279,10 +279,10 @@ class ChannelTest
         FakePlayer bob = new FakePlayer("Bob", 32);
         Client a = connect(alice);
         Client b = connect(bob);
-        a.send(ChannelProtocol.emotePlay("one", "{}"));
-        a.send(ChannelProtocol.emotePlay("two", "{}"));
+        a.send(ClientMessages.emotePlay("one", "{}"));
+        a.send(ClientMessages.emotePlay("two", "{}"));
         Thread.sleep(TimeUnit.NANOSECONDS.toMillis(EmoteRelay.MIN_PLAY_INTERVAL_NANOS) + 50);
-        a.send(ChannelProtocol.emotePlay("three", "{}"));
+        a.send(ClientMessages.emotePlay("three", "{}"));
 
         DataInputStream first = b.next().body();
         first.readInt();
@@ -316,7 +316,7 @@ class ChannelTest
         FakePlayer bob = new FakePlayer("Bob", 42);
         Client a = connect(alice);
         Client b = connect(bob);
-        a.send(ChannelProtocol.emotePlay("wave", "{}"));
+        a.send(ClientMessages.emotePlay("wave", "{}"));
         assertEquals(ChannelProtocol.EMOTE_PLAY, b.next().type);
         // An EMOTE_PLAY whose clip length runs past the frame.
         a.send(new byte[] { 0, 0, 0, 9, 0x10, 0, 1, 'x', 0, 0, 0x10, 0, 0 });
@@ -343,7 +343,7 @@ class ChannelTest
         } catch (IOException closed) {
             // Reset or closed: either way the old one is gone.
         }
-        second.send(ChannelProtocol.emoteStop());
+        second.send(ClientMessages.emoteStop());
         assertTrue(tracker.isConnected("Alice"));
     }
 
@@ -385,8 +385,8 @@ class ChannelTest
         Client b = connect(bob);
 
         // Alice turns the classic walk on without the permission: Bob hears nothing of it.
-        a.send(ChannelProtocol.clientStatus(CLIENT, "1", ChannelProtocol.FLAG_CLASSIC_WALK));
-        a.send(ChannelProtocol.emotePlay("wave", "{}"));
+        a.send(ClientMessages.clientStatus(CLIENT, "1", ChannelProtocol.FLAG_CLASSIC_WALK));
+        a.send(ClientMessages.emotePlay("wave", "{}"));
         assertEquals(ChannelProtocol.EMOTE_PLAY, b.next().type);
         assertEquals(CLIENT + " 1", session("Alice").getClient());
 
@@ -400,10 +400,10 @@ class ChannelTest
 
         // The permission alone, with the setting off, shows nothing either.
         allowClassicWalk("Bob");
-        b.send(ChannelProtocol.clientStatus(CLIENT, "1", 0));
-        b.send(ChannelProtocol.emotePlay("clap", "{}"));
+        b.send(ClientMessages.clientStatus(CLIENT, "1", 0));
+        b.send(ClientMessages.emotePlay("clap", "{}"));
         assertEquals(ChannelProtocol.EMOTE_PLAY, a.next().type);
-        b.send(ChannelProtocol.clientStatus(CLIENT, "1", ChannelProtocol.FLAG_CLASSIC_WALK));
+        b.send(ClientMessages.clientStatus(CLIENT, "1", ChannelProtocol.FLAG_CLASSIC_WALK));
         assertStatus(a.next(), 32, ChannelProtocol.FLAG_CLASSIC_WALK);
     }
 
@@ -423,15 +423,15 @@ class ChannelTest
         int kitten = pet(3) | ChannelProtocol.FLAG_PET_YOUNG;
 
         // Alice has a young pet and walks classic, with neither permission: Bob hears nothing.
-        a.send(ChannelProtocol.clientStatus(CLIENT, "1", kitten | ChannelProtocol.FLAG_CLASSIC_WALK));
-        a.send(ChannelProtocol.emotePlay("wave", "{}"));
+        a.send(ClientMessages.clientStatus(CLIENT, "1", kitten | ChannelProtocol.FLAG_CLASSIC_WALK));
+        a.send(ClientMessages.emotePlay("wave", "{}"));
         assertEquals(ChannelProtocol.EMOTE_PLAY, b.next().type);
 
         // oxide.pets alone shows the pet and not the walk.
         tracker.statuses().setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(false, true));
         assertStatus(b.next(), 71, kitten);
         // She picks another, grown: the others are told of the change.
-        a.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(64) | ChannelProtocol.FLAG_CLASSIC_WALK));
+        a.send(ClientMessages.clientStatus(CLIENT, "1", pet(64) | ChannelProtocol.FLAG_CLASSIC_WALK));
         assertStatus(b.next(), 71, pet(64));
         // Both permissions show both; the walk's alone hides the pet again.
         tracker.statuses().setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(true, true));
@@ -441,13 +441,13 @@ class ChannelTest
 
         // Young with no pet says nothing: Alice hears of Bob only once he has one.
         tracker.statuses().setAllowedFlags(session("Bob"), OxidePermissions.allowedFlags(false, true));
-        b.send(ChannelProtocol.clientStatus(CLIENT, "1", ChannelProtocol.FLAG_PET_YOUNG));
-        b.send(ChannelProtocol.emotePlay("clap", "{}"));
+        b.send(ClientMessages.clientStatus(CLIENT, "1", ChannelProtocol.FLAG_PET_YOUNG));
+        b.send(ClientMessages.emotePlay("clap", "{}"));
         assertEquals(ChannelProtocol.EMOTE_PLAY, a.next().type);
-        b.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(255) | ChannelProtocol.FLAG_PET_YOUNG));
+        b.send(ClientMessages.clientStatus(CLIENT, "1", pet(255) | ChannelProtocol.FLAG_PET_YOUNG));
         assertStatus(a.next(), 72, pet(255) | ChannelProtocol.FLAG_PET_YOUNG);
         // He puts it away.
-        b.send(ChannelProtocol.clientStatus(CLIENT, "1", ChannelProtocol.FLAG_PET_YOUNG));
+        b.send(ClientMessages.clientStatus(CLIENT, "1", ChannelProtocol.FLAG_PET_YOUNG));
         assertStatus(a.next(), 72, 0);
     }
 
@@ -457,8 +457,8 @@ class ChannelTest
         FakePlayer alice = new FakePlayer("Alice", 81);
         Client a = connect(alice);
         tracker.statuses().setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(false, true));
-        a.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(16)));
-        a.send(ChannelProtocol.emotePlay("sit", "{}"));
+        a.send(ClientMessages.clientStatus(CLIENT, "1", pet(16)));
+        a.send(ClientMessages.emotePlay("sit", "{}"));
         Thread.sleep(150);
 
         // Bob joins later and is told of the pet Alice already has.
@@ -490,13 +490,13 @@ class ChannelTest
 
     static byte[] petAt(int x, int y, int z, int bits)
     {
-        return ChannelProtocol.petState(x, y, z, 64, -3, bits);
+        return ClientMessages.petState(x, y, z, 64, -3, bits);
     }
 
     /** `owner` names its pet `name`, and `watchers` wait to hear of it: by then the server has read all `owner` sent before. */
     void renamePet(Client owner, int entityId, int flags, String name, Client... watchers) throws IOException
     {
-        owner.send(ChannelProtocol.clientStatus(CLIENT, "1", flags, name));
+        owner.send(ClientMessages.clientStatus(CLIENT, "1", flags, name));
         for (Client watcher : watchers) assertStatus(watcher.next(), entityId, flags, name);
     }
 
@@ -510,7 +510,7 @@ class ChannelTest
         Client b = connect(bob);
         Client c = connect(carol);
         tracker.statuses().setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(false, true));
-        a.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(3)));
+        a.send(ClientMessages.clientStatus(CLIENT, "1", pet(3)));
         assertStatus(b.next(), 111, pet(3));
         assertStatus(c.next(), 111, pet(3));
 
@@ -544,7 +544,7 @@ class ChannelTest
         assertPetState(c.next(), 111, ChannelProtocol.MAX_PET_OFFSET, 8, -ChannelProtocol.MAX_PET_OFFSET, ChannelProtocol.PET_STILL);
         // Nothing of it reached Alice: the next she hears is Bob's.
         tracker.statuses().setAllowedFlags(session("Bob"), OxidePermissions.allowedFlags(false, true));
-        b.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(16)));
+        b.send(ClientMessages.clientStatus(CLIENT, "1", pet(16)));
         assertStatus(a.next(), 112, pet(16));
     }
 
@@ -571,15 +571,15 @@ class ChannelTest
         // Alice is hidden from Bob: her pet, its name, her walk and her emote reach Carol alone.
         tracker.visibility().setSeenBy(session("Alice"), Collections.singletonList(session("Carol")));
         tracker.pets().setViewers(session("Alice"), Arrays.asList(session("Bob"), session("Carol")));
-        a.send(ChannelProtocol.clientStatus(CLIENT, "1", walking, "Tibbles"));
+        a.send(ClientMessages.clientStatus(CLIENT, "1", walking, "Tibbles"));
         a.send(petAt(32, 0, 0, ChannelProtocol.PET_SITTING));
-        a.send(ChannelProtocol.emotePlay("wave", "{}"));
+        a.send(ClientMessages.emotePlay("wave", "{}"));
         assertStatus(c.next(), 141, walking, "Tibbles");
         assertPetState(c.next(), 141, 32, 0, 0, ChannelProtocol.PET_SITTING);
         assertEmote(c.next(), ChannelProtocol.EMOTE_PLAY, 141);
         // Bob heard none of it, though he is near enough to be told where the pet is: the next
         // he hears is Carol's. Alice sees the others as ever.
-        c.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(16)));
+        c.send(ClientMessages.clientStatus(CLIENT, "1", pet(16)));
         assertStatus(b.next(), 143, pet(16));
         assertStatus(a.next(), 143, pet(16));
 
@@ -598,11 +598,11 @@ class ChannelTest
         }
         // What she does hidden stays with her: another pet, where it is, another emote.
         Thread.sleep(300);
-        a.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(64), "Mini"));
+        a.send(ClientMessages.clientStatus(CLIENT, "1", pet(64), "Mini"));
         a.send(petAt(-32, 0, 0, 0));
-        a.send(ChannelProtocol.emoteStop());
-        a.send(ChannelProtocol.emotePlay("clap", "{}"));
-        b.send(ChannelProtocol.emotePlay("sit", "{}"));
+        a.send(ClientMessages.emoteStop());
+        a.send(ClientMessages.emotePlay("clap", "{}"));
+        b.send(ClientMessages.emotePlay("sit", "{}"));
         assertEmote(a.next(), ChannelProtocol.EMOTE_PLAY, 142);
         assertEmote(c.next(), ChannelProtocol.EMOTE_PLAY, 142);
         // Seen by Bob again, he is told of her as she is now. Carol still hears nothing of her.
@@ -614,7 +614,7 @@ class ChannelTest
         a.close();
         assertEmote(b.next(), ChannelProtocol.EMOTE_STOP, 141);
         assertStatus(b.next(), 141, 0);
-        b.send(ChannelProtocol.emoteStop());
+        b.send(ClientMessages.emoteStop());
         assertEmote(c.next(), ChannelProtocol.EMOTE_STOP, 142);
     }
 
@@ -627,13 +627,13 @@ class ChannelTest
         FakePlayer bob = new FakePlayer("Bob", 152);
         Client a = connect(alice);
         tracker.statuses().setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(false, true));
-        a.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(3)));
-        a.send(ChannelProtocol.emotePlay("wave", "{}"));
+        a.send(ClientMessages.clientStatus(CLIENT, "1", pet(3)));
+        a.send(ClientMessages.emotePlay("wave", "{}"));
         Thread.sleep(150);
         // Bob joins and is told nothing yet, nor is Alice of him.
         Client b = connect(bob);
         tracker.statuses().setAllowedFlags(session("Bob"), OxidePermissions.allowedFlags(false, true));
-        b.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(16)));
+        b.send(ClientMessages.clientStatus(CLIENT, "1", pet(16)));
         b.send(petAt(8, 0, 8, 0));
         Thread.sleep(150);
         // The server names who sees whom: each is told of the other then. Bob, who is near
@@ -660,7 +660,7 @@ class ChannelTest
         tracker.pets().setViewers(session("Alice"), Collections.singletonList(session("Bob")));
 
         // Without oxide.pets Bob hears of neither the pet nor where it is.
-        a.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(3) | ChannelProtocol.FLAG_CLASSIC_WALK));
+        a.send(ClientMessages.clientStatus(CLIENT, "1", pet(3) | ChannelProtocol.FLAG_CLASSIC_WALK));
         a.send(petAt(16, 0, 16, 0));
         tracker.statuses().setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(true, false));
         assertStatus(b.next(), 121, ChannelProtocol.FLAG_CLASSIC_WALK);
@@ -669,9 +669,9 @@ class ChannelTest
         assertStatus(b.next(), 121, pet(3) | ChannelProtocol.FLAG_CLASSIC_WALK);
         assertPetState(b.next(), 121, 16, 0, 16, 0);
         // She puts it away: where it was is forgotten, and another pet is nowhere until her client says.
-        a.send(ChannelProtocol.clientStatus(CLIENT, "1", ChannelProtocol.FLAG_CLASSIC_WALK));
+        a.send(ClientMessages.clientStatus(CLIENT, "1", ChannelProtocol.FLAG_CLASSIC_WALK));
         assertStatus(b.next(), 121, ChannelProtocol.FLAG_CLASSIC_WALK);
-        a.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(16) | ChannelProtocol.FLAG_CLASSIC_WALK));
+        a.send(ClientMessages.clientStatus(CLIENT, "1", pet(16) | ChannelProtocol.FLAG_CLASSIC_WALK));
         assertStatus(b.next(), 121, pet(16) | ChannelProtocol.FLAG_CLASSIC_WALK);
         a.send(petAt(-16, 0, 0, ChannelProtocol.PET_SPRINTING));
         assertPetState(b.next(), 121, -16, 0, 0, ChannelProtocol.PET_SPRINTING);
@@ -689,7 +689,7 @@ class ChannelTest
         Client b = connect(bob);
         tracker.statuses().setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(false, true));
         tracker.pets().setViewers(session("Alice"), Collections.singletonList(session("Bob")));
-        a.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(3)));
+        a.send(ClientMessages.clientStatus(CLIENT, "1", pet(3)));
         assertStatus(b.next(), 131, pet(3));
 
         // Twice what a second allows, at once. Bob is sent the newest that waits, so he may be
@@ -698,7 +698,7 @@ class ChannelTest
         java.io.ByteArrayOutputStream burst = new java.io.ByteArrayOutputStream();
         for (int i = 1; i <= flood; i++) burst.write(petAt(i, 0, 0, 0));
         a.send(burst.toByteArray());
-        a.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(3), "done"));
+        a.send(ClientMessages.clientStatus(CLIENT, "1", pet(3), "done"));
         int last = 0;
         int heard = 0;
         while (true)
@@ -728,23 +728,23 @@ class ChannelTest
         Client b = connect(bob);
 
         // A named pet without oxide.pets: Bob hears of neither.
-        a.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(3), "&6Tibbles"));
-        a.send(ChannelProtocol.emotePlay("wave", "{}"));
+        a.send(ClientMessages.clientStatus(CLIENT, "1", pet(3), "&6Tibbles"));
+        a.send(ClientMessages.emotePlay("wave", "{}"));
         assertEquals(ChannelProtocol.EMOTE_PLAY, b.next().type);
         // With it, the name comes with the pet, color codes and all.
         tracker.statuses().setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(false, true));
         assertStatus(b.next(), 91, pet(3), "&6Tibbles");
         // Renamed, with the same pet: told again. A name that brings formatting of its own loses it.
-        a.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(3), "  \u00a7kMr \u0007Chonks  "));
+        a.send(ClientMessages.clientStatus(CLIENT, "1", pet(3), "  \u00a7kMr \u0007Chonks  "));
         assertStatus(b.next(), 91, pet(3), "kMr Chonks");
         // A late joiner is told the name too.
         FakePlayer carol = new FakePlayer("Carol", 93);
         Client c = connect(carol);
         assertStatus(c.next(), 91, pet(3), "kMr Chonks");
         // The name is dropped, and then the pet: a name alone is nothing to tell.
-        a.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(3), ""));
+        a.send(ClientMessages.clientStatus(CLIENT, "1", pet(3), ""));
         assertStatus(b.next(), 91, pet(3));
-        a.send(ChannelProtocol.clientStatus(CLIENT, "1", 0, "Ghost"));
+        a.send(ClientMessages.clientStatus(CLIENT, "1", 0, "Ghost"));
         assertStatus(b.next(), 91, 0);
         // An older client's status ends after the flags: a pet with no name.
         byte[] old = new Wire.Writer(ChannelProtocol.CLIENT_STATUS)
@@ -766,20 +766,20 @@ class ChannelTest
         java.util.function.Predicate<String> filter = name -> !ChannelProtocol.plainPetName(name).toLowerCase().contains("darn");
 
         // The pet shows at once; its name not before the filter has seen it.
-        a.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(3), "Tibbles"));
+        a.send(ClientMessages.clientStatus(CLIENT, "1", pet(3), "Tibbles"));
         assertStatus(b.next(), 101, pet(3));
         awaitQueued(queued, 1);
         tracker.pets().checkName(queued.get(0), filter);
         assertStatus(b.next(), 101, pet(3), "Tibbles");
 
         // A name the filter blocks is shown to nobody: the old one goes, and the pet stays.
-        a.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(3), "&4D&ca&4r&cn it"));
+        a.send(ClientMessages.clientStatus(CLIENT, "1", pet(3), "&4D&ca&4r&cn it"));
         assertStatus(b.next(), 101, pet(3));
         awaitQueued(queued, 2);
         tracker.pets().checkName(session("Alice"), filter);
         // Checking again, as the plugin does now and then, changes nothing while the answer is the same.
         tracker.pets().checkName(session("Alice"), filter);
-        a.send(ChannelProtocol.emotePlay("wave", "{}"));
+        a.send(ClientMessages.emotePlay("wave", "{}"));
         assertEquals(ChannelProtocol.EMOTE_PLAY, b.next().type);
 
         // The filter's rules change: the next check lets it by.
@@ -790,8 +790,8 @@ class ChannelTest
         assertStatus(b.next(), 101, pet(3));
 
         // No name needs no check.
-        a.send(ChannelProtocol.clientStatus(CLIENT, "1", pet(3), ""));
-        a.send(ChannelProtocol.emoteStop());
+        a.send(ClientMessages.clientStatus(CLIENT, "1", pet(3), ""));
+        a.send(ClientMessages.emoteStop());
         assertEquals(ChannelProtocol.EMOTE_STOP, b.next().type);
         assertEquals(2, queued.size());
     }
@@ -842,15 +842,15 @@ class ChannelTest
         allowClassicWalk("Alice");
 
         // Only the flags others may see are passed on, and only when they change.
-        a.send(ChannelProtocol.clientStatus(CLIENT, "1.2.3", ChannelProtocol.FLAG_CLASSIC_WALK | 0x40));
+        a.send(ClientMessages.clientStatus(CLIENT, "1.2.3", ChannelProtocol.FLAG_CLASSIC_WALK | 0x40));
         assertStatus(b.next(), 41, ChannelProtocol.FLAG_CLASSIC_WALK);
-        a.send(ChannelProtocol.clientStatus(CLIENT, "1.2.3", ChannelProtocol.FLAG_CLASSIC_WALK));
-        a.send(ChannelProtocol.clientStatus(CLIENT, "1.2.3", 0));
+        a.send(ClientMessages.clientStatus(CLIENT, "1.2.3", ChannelProtocol.FLAG_CLASSIC_WALK));
+        a.send(ClientMessages.clientStatus(CLIENT, "1.2.3", 0));
         assertStatus(b.next(), 41, 0);
 
         // A status with nothing to show others is recorded and not relayed; the sender hears nothing.
-        b.send(ChannelProtocol.clientStatus(CLIENT, "1.2.3", 0));
-        b.send(ChannelProtocol.emotePlay("clap", "{}"));
+        b.send(ClientMessages.clientStatus(CLIENT, "1.2.3", 0));
+        b.send(ClientMessages.emotePlay("clap", "{}"));
         assertEquals(ChannelProtocol.EMOTE_PLAY, a.next().type);
         for (HydraSession session : tracker.sessions()) assertEquals(CLIENT + " 1.2.3", session.getClient());
     }
@@ -864,18 +864,18 @@ class ChannelTest
         Client b = connect(bob);
 
         // Alice's client says it is Oxide: Bob is told so, with no permission needed.
-        a.send(ChannelProtocol.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1.2", 0));
+        a.send(ClientMessages.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1.2", 0));
         assertStatus(b.next(), 141, ChannelProtocol.FLAG_OXIDE);
         // The mark goes alongside the flags she is allowed, and stays when they go.
         allowClassicWalk("Alice");
-        a.send(ChannelProtocol.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1.2", ChannelProtocol.FLAG_CLASSIC_WALK));
+        a.send(ClientMessages.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1.2", ChannelProtocol.FLAG_CLASSIC_WALK));
         assertStatus(b.next(), 141, ChannelProtocol.FLAG_OXIDE | ChannelProtocol.FLAG_CLASSIC_WALK);
         tracker.statuses().setAllowedFlags(session("Alice"), 0);
         assertStatus(b.next(), 141, ChannelProtocol.FLAG_OXIDE);
 
         // Another client cannot claim the mark by asking for the bit.
-        b.send(ChannelProtocol.clientStatus(CLIENT, "1", ChannelProtocol.FLAG_OXIDE));
-        b.send(ChannelProtocol.emotePlay("clap", "{}"));
+        b.send(ClientMessages.clientStatus(CLIENT, "1", ChannelProtocol.FLAG_OXIDE));
+        b.send(ClientMessages.emotePlay("clap", "{}"));
         assertEquals(ChannelProtocol.EMOTE_PLAY, a.next().type);
 
         // Alice's channel ends: Bob forgets she was on Oxide.
@@ -888,8 +888,8 @@ class ChannelTest
     {
         FakePlayer alice = new FakePlayer("Alice", 151);
         Client a = connect(alice);
-        a.send(ChannelProtocol.clientStatus("oxide", "1", 0));
-        a.send(ChannelProtocol.emotePlay("sit", "{}"));
+        a.send(ClientMessages.clientStatus("oxide", "1", 0));
+        a.send(ClientMessages.emotePlay("sit", "{}"));
         Thread.sleep(150);
 
         FakePlayer bob = new FakePlayer("Bob", 152);
@@ -912,8 +912,8 @@ class ChannelTest
         FakePlayer alice = new FakePlayer("Alice", 51);
         Client a = connect(alice);
         allowClassicWalk("Alice");
-        a.send(ChannelProtocol.clientStatus(CLIENT, "1", ChannelProtocol.FLAG_CLASSIC_WALK));
-        a.send(ChannelProtocol.emotePlay("sit", "{}"));
+        a.send(ClientMessages.clientStatus(CLIENT, "1", ChannelProtocol.FLAG_CLASSIC_WALK));
+        a.send(ClientMessages.emotePlay("sit", "{}"));
         Thread.sleep(150);
 
         FakePlayer bob = new FakePlayer("Bob", 52);
@@ -935,7 +935,7 @@ class ChannelTest
         Client a = connect(alice);
         Client b = connect(bob);
         allowClassicWalk("Alice");
-        a.send(ChannelProtocol.clientStatus(CLIENT, "1", ChannelProtocol.FLAG_CLASSIC_WALK));
+        a.send(ClientMessages.clientStatus(CLIENT, "1", ChannelProtocol.FLAG_CLASSIC_WALK));
         assertStatus(b.next(), 61, ChannelProtocol.FLAG_CLASSIC_WALK);
         a.close();
         assertStatus(b.next(), 61, 0);
@@ -967,18 +967,18 @@ class ChannelTest
 
         Wire.Frame first = a.next();
         assertEquals(ChannelProtocol.PERMISSIONS, first.type);
-        assertEquals(staff, ChannelProtocol.readPermissions(first.body()));
+        assertEquals(staff, ClientMessages.readPermissions(first.body()));
         Wire.Frame second = a.next();
         assertEquals(ChannelProtocol.PERMISSIONS, second.type);
-        assertTrue(ChannelProtocol.readPermissions(second.body()).isEmpty());
+        assertTrue(ClientMessages.readPermissions(second.body()).isEmpty());
 
         // A player with none is still told so, once: the client then knows the list has arrived.
         tracker.statuses().sendPermissions(attached.get(1), Collections.<String>emptyList());
         tracker.statuses().sendPermissions(attached.get(1), Collections.<String>emptyList());
-        a.send(ChannelProtocol.emotePlay("wave", "{}"));
+        a.send(ClientMessages.emotePlay("wave", "{}"));
         Wire.Frame none = b.next();
         assertEquals(ChannelProtocol.PERMISSIONS, none.type);
-        assertTrue(ChannelProtocol.readPermissions(none.body()).isEmpty());
+        assertTrue(ClientMessages.readPermissions(none.body()).isEmpty());
         // Nobody is sent anyone else's permissions: the next thing Bob sees is the emote.
         assertEquals(ChannelProtocol.EMOTE_PLAY, b.next().type);
     }
@@ -1025,7 +1025,7 @@ class ChannelTest
         assertNotNull(frame);
         assertEquals(ChannelProtocol.PLAYER_LIST, frame.type);
         DataInputStream body = frame.body();
-        assertEquals(Arrays.asList(players), ChannelProtocol.readPlayerList(body));
+        assertEquals(Arrays.asList(players), ClientMessages.readPlayerList(body));
         assertEquals(0, body.available());
     }
 
@@ -1036,7 +1036,7 @@ class ChannelTest
         FakePlayer bob = new FakePlayer("Bob", 162);
         Client a = connect(alice);
         Client b = connect(bob);
-        a.send(ChannelProtocol.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1.2", 0));
+        a.send(ClientMessages.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1.2", 0));
         assertStatus(b.next(), 161, ChannelProtocol.FLAG_OXIDE);
 
         // Bob's list: Alice, who plays on Oxide; himself, under his nickname; and Carol, who has
@@ -1070,7 +1070,7 @@ class ChannelTest
             many.add(listed(longName, longName + longName, ChannelProtocol.FLAG_OXIDE));
         byte[] frame = ChannelProtocol.playerList(many);
         assertTrue(frame.length <= ChannelProtocol.MAX_FRAME);
-        List<ChannelProtocol.Listed> read = ChannelProtocol.readPlayerList(
+        List<ChannelProtocol.Listed> read = ClientMessages.readPlayerList(
                 Wire.readFrame(new ByteArrayInputStream(frame), ChannelProtocol.MAX_FRAME).body());
         assertEquals(ChannelProtocol.MAX_LISTED_PLAYERS, read.size());
         // Names too long are cut short at a character.

@@ -47,18 +47,6 @@ public final class VoiceProtocol
     {
     }
 
-    public static byte[] hello()
-    {
-        return new Wire.Writer(HELLO).writeByte(ChannelProtocol.VOICE_VERSION).toFrame();
-    }
-
-    /** A client's frame. */
-    public static byte[] frame(int seq, int flags, byte[] opus)
-    {
-        return new Wire.Writer(FRAME).writeShort(seq).writeByte(flags)
-                .writeBytes(opus).toFrame();
-    }
-
     /** A speaker's frame as listeners are sent it. */
     public static byte[] frameOf(int entityId, int seq, int flags, byte[] opus, int offset, int length)
     {

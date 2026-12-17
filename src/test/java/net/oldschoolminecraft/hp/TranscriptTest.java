@@ -163,7 +163,7 @@ class TranscriptTest
         tracker.visibility().setSeenBy(session("Bob"), sessions("Alice"));
         step("alice and bob see each other");
 
-        send("alice", ChannelProtocol.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1.0", kitten, "Bo"));
+        send("alice", ClientMessages.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1.0", kitten, "Bo"));
         step("alice says she is Oxide, walks classic and has a young pet called Bo");
         tracker.statuses().setAllowedFlags(session("Alice"), OxidePermissions.allowedFlags(true, true));
         step("alice's permissions allow the walk and the pet");
@@ -174,11 +174,11 @@ class TranscriptTest
         step("alice is sent her permissions, twice the same");
 
         tracker.pets().setViewers(session("Alice"), sessions("Bob", "Alice"));
-        send("alice", ChannelProtocol.petState(32, 0, -64, 64, -3, ChannelProtocol.PET_SITTING));
+        send("alice", ClientMessages.petState(32, 0, -64, 64, -3, ChannelProtocol.PET_SITTING));
         step("bob is near alice's pet, and it sits");
-        send("alice", ChannelProtocol.petState(0, ChannelProtocol.MAX_PET_OFFSET + 1, 0, 0, 0, 0));
+        send("alice", ClientMessages.petState(0, ChannelProtocol.MAX_PET_OFFSET + 1, 0, 0, 0, 0));
         step("alice's pet is said to be too far away");
-        send("bob", ChannelProtocol.emotePlay("wave", "{\"clip\":1}"));
+        send("bob", ClientMessages.emotePlay("wave", "{\"clip\":1}"));
         step("bob waves");
 
         connect("carol", carol);
@@ -190,7 +190,7 @@ class TranscriptTest
         tracker.pets().setViewers(session("Alice"), sessions("Bob", "Carol"));
         step("carol is near alice's pet");
         tracker.visibility().setSeenBy(session("Carol"), sessions("Alice", "Bob"));
-        send("carol", ChannelProtocol.clientStatus("Tester", "2", ChannelProtocol.FLAG_CLASSIC_WALK, ""));
+        send("carol", ClientMessages.clientStatus("Tester", "2", ChannelProtocol.FLAG_CLASSIC_WALK, ""));
         tracker.statuses().setAllowedFlags(session("Carol"), OxidePermissions.allowedFlags(true, false));
         step("carol walks classic on another client");
 
@@ -205,16 +205,16 @@ class TranscriptTest
 
         tracker.voice().setMaySpeak(session("Alice"), true);
         step("alice may speak");
-        send("bob", ChannelProtocol.voiceState(true));
+        send("bob", ClientMessages.voiceState(true));
         step("bob, not on Oxide, turns voice chat on");
-        send("alice", ChannelProtocol.voiceState(true));
+        send("alice", ClientMessages.voiceState(true));
         step("alice turns voice chat on");
         tracker.voice().setSettings(VoiceSettings.OFF);
         step("the server turns voice chat off");
 
-        send("alice", ChannelProtocol.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1.0", ChannelProtocol.FLAG_CLASSIC_WALK, "Bo"));
+        send("alice", ClientMessages.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1.0", ChannelProtocol.FLAG_CLASSIC_WALK, "Bo"));
         step("alice puts her pet away");
-        send("alice", ChannelProtocol.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1.0", kitten, "Bo"));
+        send("alice", ClientMessages.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1.0", kitten, "Bo"));
         step("alice takes it out again");
         tracker.statuses().setAllowedFlags(session("Alice"), 0);
         step("alice loses her permissions");
@@ -222,14 +222,14 @@ class TranscriptTest
         step("carol can no longer see alice");
         tracker.visibility().setSeenBy(session("Bob"), sessions("Alice"));
         step("carol can no longer see bob");
-        send("bob", ChannelProtocol.emoteStop());
+        send("bob", ClientMessages.emoteStop());
         step("bob stops waving");
 
         connect("alice again", alice);
         step("alice opens a second channel", CLOSE_SETTLE_MILLIS);
         tracker.untrack("bob");
         step("bob leaves the game", CLOSE_SETTLE_MILLIS);
-        send("carol", ChannelProtocol.hello("again"));
+        send("carol", ClientMessages.hello("again"));
         step("carol says HELLO twice", CLOSE_SETTLE_MILLIS);
         tracker.closeAll();
         step("the server shuts down", CLOSE_SETTLE_MILLIS);
