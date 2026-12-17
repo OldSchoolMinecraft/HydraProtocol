@@ -293,6 +293,35 @@ class VoiceTest
     }
 
     @Test
+    void turningVoiceChatOffIsToldToEveryClient() throws Exception
+    {
+        Talker alice = join("Alice", 1);
+        Talker bob = join("Bob", 2);
+        tracker.voice().setListeners(session("Alice"), Collections.singletonList(session("Bob")));
+
+        tracker.voice().setSettings(VoiceSettings.OFF);
+        for (Talker talker : Arrays.asList(alice, bob))
+        {
+            Wire.Frame off = talker.channel.next();
+            assertEquals(ChannelProtocol.VOICE_CONFIG, off.type);
+            DataInputStream body = off.body();
+            assertEquals(ChannelProtocol.VOICE_VERSION, body.readUnsignedByte());
+            assertEquals(0, body.readUnsignedByte(), "voice chat is no longer available, so nobody may speak");
+        }
+        alice.speak(1, (byte) 1);
+        assertNull(bob.heard());
+
+        // While it stays off, nothing more is said of it.
+        tracker.voice().setMaySpeak(session("Alice"), false);
+        tracker.voice().setMaySpeak(session("Alice"), true);
+        alice.channel.stream.setReadTimeout(300);
+        assertThrows(SocketTimeoutException.class, alice.channel::next);
+
+        tracker.voice().setSettings(new VoiceSettings(true, 48, 24000));
+        assertVoiceConfig(alice.channel.next(), true, 48, 24000);
+    }
+
+    @Test
     void noVoiceConfigWhileVoiceChatHasAlwaysBeenOff() throws Exception
     {
         tracker.voice().setSettings(VoiceSettings.OFF);
