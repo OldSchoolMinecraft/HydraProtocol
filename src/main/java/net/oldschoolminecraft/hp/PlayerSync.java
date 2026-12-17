@@ -1,0 +1,218 @@
+package net.oldschoolminecraft.hp;
+
+import org.bukkit.ChatColor;
+import org.bukkit.Location;
+import org.bukkit.Server;
+import org.bukkit.entity.Player;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
+
+/**
+ * What the tracker needs to know from the server, worked out on the server thread, where Bukkit and
+ * PermissionsEx are read: each player's permissions, whether their pet's name passes the chat
+ * filter, who can see whom and who is near whom, who is online, and who may speak in voice chat.
+ */
+final class PlayerSync
+{
+    /**
+     * How near a pet's owner a player is told where the pet is, in blocks. A client draws the pets
+     * of players within 64; the rest is so that it knows where one is before it has to draw it.
+     */
+    static final double PET_VIEW_RANGE = 96.0;
+
+    private final Server server;
+    private final PluginConfig config;
+    private final ConnectionTracker tracker;
+    private final PermissionSource permissions;
+    private final PetNameFilter petNames;
+    /** Whether voice chat needs oxide.voice.speak, and the players muted in it, by lower-case name. */
+    private final boolean voiceNeedsPermission;
+    private final Set<String> voiceMuted = Collections.synchronizedSet(new LinkedHashSet<>());
+    /** The blocked pet name each channel's player was last told of, so they are told once. */
+    private final Map<HydraSession, String> warnedPetNames = new WeakHashMap<>();
+
+    /** Reads voice chat's options from `config` and gives them to `tracker`. */
+    PlayerSync(Server server, PluginConfig config, ConnectionTracker tracker, PermissionSource permissions,
+            PetNameFilter petNames)
+    {
+        this.server = server;
+        this.config = config;
+        this.tracker = tracker;
+        this.permissions = permissions;
+        this.petNames = petNames;
+        voiceNeedsPermission = config.getBooleanOption("voice.require-permission", false);
+        for (String name : config.getStringList("voice.muted", new ArrayList<>()))
+            voiceMuted.add(name.toLowerCase(Locale.ROOT));
+        tracker.voice().setSettings(new VoiceSettings(config.getBooleanOption("voice.enabled", true),
+                config.getIntOption("voice.range", 48), config.getIntOption("voice.max-bitrate", 32000)));
+    }
+
+    boolean voiceNeedsPermission()
+    {
+        return voiceNeedsPermission;
+    }
+
+    /** The Bukkit player of a channel that is open and whose player is on, or null. */
+    static Player playerOf(HydraSession session)
+    {
+        if (session.isClosed() || !(session.getPlayer() instanceof BukkitChannelPlayer)) return null;
+        Player player = ((BukkitChannelPlayer) session.getPlayer()).getPlayer();
+        return player.isOnline() ? player : null;
+    }
+
+    /** {@link #sendPermissions} for every channel: a permission given or taken reaches the client. */
+    void refreshPermissions()
+    {
+        for (HydraSession session : tracker.sessions()) sendPermissions(session);
+    }
+
+    /**
+     * Sends a client its player's `oxide` permission nodes, if they changed since it was last told,
+     * and lets the others see its classic walk and its pet only while the player holds the node for
+     * each.
+     */
+    void sendPermissions(HydraSession session)
+    {
+        Player player = playerOf(session);
+        if (player == null) return;
+        tracker.statuses().sendPermissions(session, permissions.oxideNodes(player));
+        tracker.statuses().setAllowedFlags(session, OxidePermissions.allowedFlags(
+                permissions.has(player, OxidePermissions.CLASSIC_WALK),
+                permissions.has(player, OxidePermissions.PETS)));
+        tracker.voice().setMaySpeak(session, maySpeak(player));
+        // The filter's rules and the player's standing with it may have changed since the name was given.
+        checkPetName(session);
+    }
+
+    /**
+     * Puts the name a client gave its pet through the chat filter. Others see the name only if it
+     * passes; a player whose name does not is told so, once for each name.
+     */
+    void checkPetName(HydraSession session)
+    {
+        Player player = playerOf(session);
+        if (player == null) return;
+        tracker.pets().checkName(session, name -> {
+            if (petNames.allows(player, name))
+            {
+                warnedPetNames.remove(session);
+                return true;
+            }
+            if (!name.equals(warnedPetNames.put(session, name)))
+            {
+                player.sendMessage(ChatColor.RED + "Your pet's name is not shown to other players: it contains blocked words.");
+                System.out.println("[HydraProtocol] " + player.getName() + "'s pet name was blocked by the chat filter: " + name);
+            }
+            return false;
+        });
+    }
+
+    /** Whether a player's voice is passed on: voice chat is on, they hold the node if one is needed, and nobody muted them. */
+    private boolean maySpeak(Player player)
+    {
+        return tracker.voice().settings().enabled
+                && (!voiceNeedsPermission || permissions.has(player, OxidePermissions.VOICE_SPEAK))
+                && !voiceMuted.contains(player.getName().toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * Mutes or unmutes `name` in voice chat, keeps it in the config, and tells their client at once
+     * if they are on. Whether that changed anything.
+     */
+    boolean setMuted(String name, boolean mute)
+    {
+        String key = name.toLowerCase(Locale.ROOT);
+        boolean changed = mute ? voiceMuted.add(key) : voiceMuted.remove(key);
+        List<String> saved;
+        synchronized (voiceMuted)
+        {
+            saved = new ArrayList<>(voiceMuted);
+        }
+        config.setProperty("voice.muted", saved);
+        config.save();
+        for (HydraSession session : tracker.sessions())
+        {
+            Player player = playerOf(session);
+            if (player != null && player.getName().equalsIgnoreCase(name))
+                tracker.voice().setMaySpeak(session, maySpeak(player));
+        }
+        return changed;
+    }
+
+    /**
+     * Names, for each player, the players who can see them ({@link Player#canSee}): only they are
+     * told of the player's status, pet and emotes, so a vanished player's reach nobody they are
+     * hidden from. Of those, the ones told where the player's pet is, if the others are told of it:
+     * the ones in the same world within {@link #PET_VIEW_RANGE} of its owner. And the ones who hear
+     * the player in voice chat: the same world, within its range.
+     */
+    void updateViewers()
+    {
+        List<HydraSession> sessions = tracker.sessions();
+        Player[] players = new Player[sessions.size()];
+        Location[] places = new Location[sessions.size()];
+        for (int i = 0; i < players.length; i++)
+        {
+            players[i] = playerOf(sessions.get(i));
+            if (players[i] != null) places[i] = players[i].getLocation();
+        }
+        VoiceSettings voice = tracker.voice().settings();
+        for (int i = 0; i < players.length; i++)
+        {
+            List<HydraSession> seenBy = new ArrayList<>();
+            List<HydraSession> near = new ArrayList<>();
+            List<HydraSession> hearing = new ArrayList<>();
+            boolean pet = players[i] != null && tracker.statuses().sharesPet(sessions.get(i));
+            for (int j = 0; players[i] != null && j < players.length; j++)
+            {
+                if (j == i || players[j] == null || !players[j].canSee(players[i])) continue;
+                seenBy.add(sessions.get(j));
+                boolean sameWorld = places[j].getWorld() == places[i].getWorld();
+                double distanceSquared = sameWorld ? places[j].distanceSquared(places[i]) : Double.MAX_VALUE;
+                if (pet && sameWorld && distanceSquared <= PET_VIEW_RANGE * PET_VIEW_RANGE)
+                    near.add(sessions.get(j));
+                // A voice carries through its own world, as far as the range, to those who can see its player.
+                if (voice.enabled && sameWorld && (voice.range == 0 || distanceSquared <= (double) voice.range * voice.range))
+                    hearing.add(sessions.get(j));
+            }
+            // Who sees them first: a player is told of a pet before they are told where it is.
+            tracker.visibility().setSeenBy(sessions.get(i), seenBy);
+            tracker.pets().setViewers(sessions.get(i), near);
+            tracker.voice().setListeners(sessions.get(i), hearing);
+        }
+    }
+
+    /**
+     * Names, for each player with a channel, the players their client lists: everyone online they
+     * can see ({@link Player#canSee}), themself too, in the server's order, each with the name chat
+     * shows for them. The tracker adds what it knows of each: their flags and their ping.
+     */
+    void updatePlayerLists()
+    {
+        Player[] online = server.getOnlinePlayers();
+        for (HydraSession session : tracker.sessions())
+        {
+            Player viewer = playerOf(session);
+            if (viewer == null) continue;
+            List<ChannelProtocol.Listed> listed = new ArrayList<>(online.length);
+            for (Player player : online)
+                if (player == viewer || viewer.canSee(player))
+                    listed.add(new ChannelProtocol.Listed(player.getName(), displayName(player)));
+            tracker.playerLists().set(session, listed);
+        }
+    }
+
+    /** The name chat shows for `player` where it is not their own, such as a nickname; empty otherwise. */
+    private static String displayName(Player player)
+    {
+        String shown = player.getDisplayName();
+        return shown == null || shown.equals(player.getName()) ? "" : shown;
+    }
+}
