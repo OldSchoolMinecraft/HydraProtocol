@@ -68,18 +68,6 @@ public class PluginConfig extends Configuration
         this.setProperty(key, value);
     }
 
-    public Object getConfigOption(String key)
-    {
-        return this.getProperty(key);
-    }
-
-    public Object getConfigOption(String key, Object defaultValue)
-    {
-        Object value = getConfigOption(key);
-        if (value == null) value = defaultValue;
-        return value;
-    }
-
     /** An integer option, accepting the quoted numbers older configs were written with. */
     public int getIntOption(String key, int defaultValue)
     {

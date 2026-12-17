@@ -74,20 +74,7 @@ public class HydraProtocolPlugin extends JavaPlugin
         advertisedHost = config.getString("settings.host", PluginConfig.UNSET_HOST).trim();
         advertisedPort = config.getIntOption("settings.port", 25569);
         String bindAddress = config.getString("settings.bind-address", "0.0.0.0").trim();
-        int lifetime = Math.max(5, config.getIntOption("settings.token-lifetime-seconds", 60));
-        ConnectionTracker tracker = new ConnectionTracker(lifetime, TimeUnit.SECONDS);
-        PlayerSync sync = new PlayerSync(getServer(), config, tracker, permissions, petNames);
-        // Nobody is told of a player before `updateViewers` has named who can see them.
-        tracker.visibility().setSeenByDefault(false);
-        // A channel is welcomed on its own thread; its permissions are read on the server's.
-        tracker.setAttachListener(session ->
-                getServer().getScheduler().scheduleSyncDelayedTask(this, () -> sync.sendPermissions(session)));
-        // A pet's name arrives on its channel's thread; the chat filter is asked on the server's.
-        tracker.pets().setNameChecker(session ->
-                getServer().getScheduler().scheduleSyncDelayedTask(this, () -> sync.checkPetName(session)));
-        this.tracker = tracker;
-        this.sync = sync;
-
+        newTracker(Math.max(5, config.getIntOption("settings.token-lifetime-seconds", 60)));
         if (advertisedHost.isEmpty() || advertisedHost.equals(PluginConfig.UNSET_HOST)
                 || advertisedHost.length() > Packet252EstablishConnection.MAX_HOST)
         {
@@ -109,6 +96,23 @@ public class HydraProtocolPlugin extends JavaPlugin
             listener = null;
             System.err.println("[HydraProtocol] Cannot listen on " + bindAddress + ":" + advertisedPort + ": " + e);
         }
+    }
+
+    /** A tracker for a new channel, and the PlayerSync that keeps it told of the server. */
+    private void newTracker(int tokenLifetimeSeconds)
+    {
+        ConnectionTracker tracker = new ConnectionTracker(tokenLifetimeSeconds, TimeUnit.SECONDS);
+        PlayerSync sync = new PlayerSync(getServer(), config, tracker, permissions, petNames);
+        // Nobody is told of a player before `updateViewers` has named who can see them.
+        tracker.visibility().setSeenByDefault(false);
+        // A channel is welcomed on its own thread; its permissions are read on the server's.
+        tracker.setAttachListener(session ->
+                getServer().getScheduler().scheduleSyncDelayedTask(this, () -> sync.sendPermissions(session)));
+        // A pet's name arrives on its channel's thread; the chat filter is asked on the server's.
+        tracker.pets().setNameChecker(session ->
+                getServer().getScheduler().scheduleSyncDelayedTask(this, () -> sync.checkPetName(session)));
+        this.tracker = tracker;
+        this.sync = sync;
     }
 
     private void stopChannel()

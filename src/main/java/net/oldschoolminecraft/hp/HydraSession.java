@@ -5,7 +5,6 @@ import net.oldschoolminecraft.tcpmodem.VirtualStream;
 
 import java.io.IOException;
 import java.io.OutputStream;
-import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -46,62 +45,7 @@ public final class HydraSession
     /** The voice frames this player was not sent because its connection fell behind. */
     private final AtomicLong voiceDropped = new AtomicLong();
     /** The voice stream's writer, once the client opened one. */
-    private volatile VoiceOut voiceOut;
-
-    /** Frames of voices waiting for this client: about a third of a second of two voices. Older ones go first. */
-    static final int VOICE_OUTBOX = 32;
-
-    /** The voice stream and its writer, which never lets voices wait long behind one another. */
-    private final class VoiceOut
-    {
-        final VirtualStream stream;
-        final ArrayBlockingQueue<byte[]> outbox = new ArrayBlockingQueue<>(VOICE_OUTBOX);
-        final Thread writer;
-        private volatile boolean closed;
-
-        VoiceOut(VirtualStream stream)
-        {
-            this.stream = stream;
-            this.writer = new Thread(this::writeLoop, "hydra-voice-writer-" + player.getName());
-            this.writer.setDaemon(true);
-        }
-
-        void send(byte[] frame)
-        {
-            while (!outbox.offer(frame))
-            {
-                // Late voices are worse than lost ones: the oldest goes.
-                if (outbox.poll() != null) voiceDropped.incrementAndGet();
-            }
-        }
-
-        private void writeLoop()
-        {
-            OutputStream out = stream.getOutputStream();
-            try
-            {
-                while (!closed)
-                {
-                    byte[] frame = outbox.take();
-                    if (frame == SHUTDOWN) break;
-                    out.write(frame);
-                    if (outbox.isEmpty()) out.flush();
-                }
-            } catch (IOException | InterruptedException e) {
-                // The stream went; the channel may go on without voice.
-            }
-            close();
-        }
-
-        void close()
-        {
-            if (closed) return;
-            closed = true;
-            outbox.clear();
-            outbox.offer(SHUTDOWN);
-            stream.close();
-        }
-    }
+    private volatile VoiceWriter voiceWriter;
 
     HydraSession(ChannelPlayer player, SocketMultiplexer multiplexer, VirtualStream stream)
     {
@@ -180,8 +124,8 @@ public final class HydraSession
      */
     void attachVoice(VirtualStream voiceStream)
     {
-        VoiceOut next = new VoiceOut(voiceStream);
-        VoiceOut previous;
+        VoiceWriter next = new VoiceWriter(voiceStream, player.getName(), voiceDropped);
+        VoiceWriter previous;
         synchronized (this)
         {
             if (closed.get())
@@ -189,25 +133,25 @@ public final class HydraSession
                 voiceStream.close();
                 return;
             }
-            previous = voiceOut;
-            voiceOut = next;
+            previous = voiceWriter;
+            voiceWriter = next;
         }
         if (previous != null) previous.close();
-        next.writer.start();
+        next.start();
     }
 
     /** Whether the client has a voice stream open to be sent voices on. */
     public boolean hasVoice()
     {
-        VoiceOut out = voiceOut;
-        return out != null && !out.closed;
+        VoiceWriter out = voiceWriter;
+        return out != null && !out.isClosed();
     }
 
     /** Queues another player's voice frame; never blocks, and drops the oldest when behind. */
     public void sendVoice(byte[] frame)
     {
-        VoiceOut out = voiceOut;
-        if (out != null && !out.closed && !closed.get()) out.send(frame);
+        VoiceWriter out = voiceWriter;
+        if (out != null && !out.isClosed() && !closed.get()) out.send(frame);
     }
 
     private void writeLoop()
@@ -237,12 +181,12 @@ public final class HydraSession
     public void close()
     {
         if (!closed.compareAndSet(false, true)) return;
-        VoiceOut voiceOut;
+        VoiceWriter voice;
         synchronized (this)
         {
-            voiceOut = this.voiceOut;
+            voice = voiceWriter;
         }
-        if (voiceOut != null) voiceOut.close();
+        if (voice != null) voice.close();
         outbox.clear();
         latest.clear();
         outbox.add(SHUTDOWN);
