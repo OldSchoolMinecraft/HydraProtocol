@@ -40,6 +40,12 @@ import java.util.List;
  *                 0x05  S→C  i32 entity, then the same
  *                                                  another player's pet; only to those who are
  *                                                  near that player and can see them
+ *   PLAYER_LIST   0x06  S→C  u16 count, count × (string name, string displayName, i32 flags, i16 ping)
+ *                                                  everyone online this player can see, themself
+ *                                                  too, in the server's order; the whole list,
+ *                                                  sent once welcomed and whenever it changes
+ *   PING          0x07  S→C  i32 id                answered at once with the same, for the
+ *                 0x07  C→S  i32 id                player's latency; sent every few seconds
  *   EMOTE_PLAY    0x10  C→S  string id, text clip  the sender started an emote (clip is its JSON)
  *                 0x10  S→C  i32 entity, i32 elapsedMillis, string id, text clip
  *   EMOTE_STOP    0x11  C→S  (empty)               the sender's emote ended or was interrupted
@@ -78,6 +84,22 @@ import java.util.List;
  * Clients that predate the bit ignore it. A message may grow fields
  * at its end in a later version; readers ignore bytes they do not know.
  *
+ * PLAYER_LIST is the server's player list as this player may see it, which Beta has none of:
+ * everyone online whom their player can see ({@code Player.canSee}), and themself, so that a
+ * vanished player is listed to nobody they are hidden from. {@code name} is the player's name,
+ * {@code displayName} the one chat shows where it is not that (a nickname, colour codes and all;
+ * empty otherwise), and {@code flags} those of the player's status flags that say what they play
+ * with ({@link #LISTED_FLAGS}): an Oxide client draws the list while its player holds a key,
+ * completes names in chat from it and marks the Oxide players' lines in chat. {@code ping} is how
+ * long the player's connection takes there and back, in milliseconds, as their channel's PING
+ * measures it ({@link #UNKNOWN_PING} for a player whose client answers none, which is every
+ * player without a channel). It is sent whole, so a client keeps only the latest; at most
+ * {@link #MAX_LISTED_PLAYERS} players are in it.
+ *
+ * PING: the server sends every client one every few seconds ({@code HydraProtocolPlugin.PING_TICKS}), all at once, and
+ * the client sends the same id straight back. The time between, smoothed as release 1.6.4 smooths
+ * a player's ping, is the player's ping in PLAYER_LIST. A late or unknown answer is ignored.
+ *
  * A pet's state: each client moves its own player's pet and says where it is, so that every
  * client draws it in the same place. {@code x}, {@code y} and {@code z} are how far the pet is
  * from where its owner stood a moment before, in 32nds of a block: a place only someone who can
@@ -101,6 +123,8 @@ public final class ChannelProtocol
     public static final int CLIENT_STATUS = 0x03;
     public static final int PLAYER_STATUS = 0x04;
     public static final int PET_STATE = 0x05;
+    public static final int PLAYER_LIST = 0x06;
+    public static final int PING = 0x07;
     public static final int EMOTE_PLAY = 0x10;
     public static final int EMOTE_STOP = 0x11;
     public static final int PERMISSIONS = 0x20;
@@ -131,6 +155,8 @@ public final class ChannelProtocol
     public static final int PET_FLAGS = PET_MASK | FLAG_PET_YOUNG;
     /** The status flags that other players' clients are told. */
     public static final int PUBLIC_FLAGS = FLAG_CLASSIC_WALK | PET_FLAGS;
+    /** The status flags a PLAYER_LIST gives each player: what they play with. */
+    public static final int LISTED_FLAGS = FLAG_OXIDE | FLAG_VOICE;
 
     /** A pet state's bits: it sits. */
     public static final int PET_SITTING = 1;
@@ -165,6 +191,16 @@ public final class ChannelProtocol
     public static final int MAX_PERMISSION = 128;
     /** Most permission nodes in one PERMISSIONS message. */
     public static final int MAX_PERMISSIONS = 256;
+    /** Longest player name in a PLAYER_LIST, in bytes; Beta's are 16 characters. */
+    public static final int MAX_PLAYER_NAME = 64;
+    /** Longest display name in a PLAYER_LIST, in bytes; a longer one is cut short. */
+    public static final int MAX_DISPLAY_NAME = 256;
+    /** Most players in one PLAYER_LIST; the rest are left out. The whole list fits a frame. */
+    public static final int MAX_LISTED_PLAYERS = 512;
+    /** A listed player's ping when nobody knows it. */
+    public static final int UNKNOWN_PING = -1;
+    /** The longest ping a PLAYER_LIST tells, in milliseconds; a longer one is told as this. */
+    public static final int MAX_PING = Short.MAX_VALUE;
     /** Largest frame either side accepts. */
     public static final int MAX_FRAME = MAX_CLIP + 1024;
     /** The largest frame accepted before the HELLO is checked. */
@@ -506,5 +542,109 @@ public final class ChannelProtocol
         List<String> nodes = new ArrayList<>(count);
         for (int i = 0; i < count; i++) nodes.add(readString(in, MAX_PERMISSION));
         return nodes;
+    }
+
+    /** One player in a PLAYER_LIST. */
+    public static final class Listed
+    {
+        public final String name;
+        /** The name chat shows for them where it is not {@link #name}; empty otherwise. */
+        public final String displayName;
+        /** Their status flags that say what they play with ({@link #LISTED_FLAGS}). */
+        public final int flags;
+        /** Their ping in milliseconds, up to {@link #MAX_PING}; {@link #UNKNOWN_PING} if nobody knows it. */
+        public final int ping;
+
+        /** A player whose flags and ping the tracker fills in. */
+        public Listed(String name, String displayName)
+        {
+            this(name, displayName, 0, UNKNOWN_PING);
+        }
+
+        public Listed(String name, String displayName, int flags, int ping)
+        {
+            this.name = name;
+            this.displayName = displayName;
+            this.flags = flags;
+            this.ping = ping < 0 ? UNKNOWN_PING : Math.min(ping, MAX_PING);
+        }
+
+        /** The same player with other flags and ping. */
+        public Listed with(int flags, int ping)
+        {
+            Listed other = new Listed(name, displayName, flags, ping);
+            return other.equals(this) ? this : other;
+        }
+
+        @Override
+        public boolean equals(Object other)
+        {
+            if (!(other instanceof Listed)) return false;
+            Listed that = (Listed) other;
+            return name.equals(that.name) && displayName.equals(that.displayName) && flags == that.flags
+                    && ping == that.ping;
+        }
+
+        @Override
+        public int hashCode()
+        {
+            return ((name.hashCode() * 31 + displayName.hashCode()) * 31 + flags) * 31 + ping;
+        }
+
+        @Override
+        public String toString()
+        {
+            return name + (displayName.isEmpty() ? "" : " (" + displayName + ")") + " " + flags + " " + ping + "ms";
+        }
+    }
+
+    /**
+     * The players this player may see, in the server's order. Past {@link #MAX_LISTED_PLAYERS} they
+     * are left out, and a name too long for the message is cut short at a character.
+     */
+    public static byte[] playerList(List<Listed> players)
+    {
+        int count = Math.min(players.size(), MAX_LISTED_PLAYERS);
+        Writer writer = new Writer(PLAYER_LIST).writeShort(count);
+        for (Listed player : players.subList(0, count))
+            writer.writeString(fit(player.name, MAX_PLAYER_NAME), MAX_PLAYER_NAME)
+                    .writeString(fit(player.displayName, MAX_DISPLAY_NAME), MAX_DISPLAY_NAME)
+                    .writeInt(player.flags)
+                    .writeShort(player.ping);
+        return writer.toFrame();
+    }
+
+    /** A PING with `id`, which the client sends straight back. */
+    public static byte[] ping(int id)
+    {
+        return new Writer(PING).writeInt(id).toFrame();
+    }
+
+    public static List<Listed> readPlayerList(DataInputStream in) throws IOException
+    {
+        int count = in.readUnsignedShort();
+        if (count > MAX_LISTED_PLAYERS) throw new IOException(count + " listed players exceed " + MAX_LISTED_PLAYERS);
+        List<Listed> players = new ArrayList<>(count);
+        for (int i = 0; i < count; i++)
+            players.add(new Listed(readString(in, MAX_PLAYER_NAME), readString(in, MAX_DISPLAY_NAME), in.readInt(),
+                    in.readShort()));
+        return players;
+    }
+
+    /** `value` cut short at a character, so that its UTF-8 is at most `maxBytes`. */
+    static String fit(String value, int maxBytes)
+    {
+        if (value.getBytes(StandardCharsets.UTF_8).length <= maxBytes) return value;
+        int bytes = 0;
+        int end = 0;
+        while (end < value.length())
+        {
+            int c = value.codePointAt(end);
+            int size = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+            if (bytes + size > maxBytes) break;
+            bytes += size;
+            end += Character.charCount(c);
+        }
+        return value.substring(0, end);
     }
 }

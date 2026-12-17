@@ -67,6 +67,13 @@ public final class HydraSession
     volatile String client;
     /** The permission nodes this client was last sent; null before the first. Guarded by the tracker. */
     List<String> permissions;
+    /** The player list this client was last sent; null before the first. Guarded by the tracker. */
+    List<ChannelProtocol.Listed> listedPlayers;
+    /** The PING this client was last sent and when, 0 once answered. Guarded by the tracker. */
+    int pingId;
+    long pingSentNanos;
+    /** How long this client takes to answer a PING, smoothed, in milliseconds; unknown before its first answer. Guarded by the tracker. */
+    int ping = ChannelProtocol.UNKNOWN_PING;
     /** The emote this player is playing, guarded by the tracker. */
     ActiveEmote activeEmote;
     /** When this player last started an emote, for the rate limit; guarded by the tracker. */
