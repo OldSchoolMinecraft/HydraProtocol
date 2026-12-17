@@ -113,7 +113,7 @@ class TranscriptTest
         {
             while (true)
             {
-                ChannelProtocol.Frame frame;
+                Wire.Frame frame;
                 try
                 {
                     frame = entry.getValue().next();
@@ -134,7 +134,7 @@ class TranscriptTest
     }
 
     /** A frame's type and bytes; an emote's time since it began, which the clock decides, is left out. */
-    private static String describe(ChannelProtocol.Frame frame)
+    private static String describe(Wire.Frame frame)
     {
         String payload = Golden.hex(frame.payload);
         if (frame.type == ChannelProtocol.EMOTE_PLAY && frame.payload.length >= 8)

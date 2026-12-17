@@ -62,9 +62,9 @@ class ChannelTest
             stream.getOutputStream().flush();
         }
 
-        ChannelProtocol.Frame next() throws IOException
+        Wire.Frame next() throws IOException
         {
-            return ChannelProtocol.readFrame(in, ChannelProtocol.MAX_FRAME);
+            return Wire.readFrame(in, ChannelProtocol.MAX_FRAME);
         }
 
         public void close()
@@ -103,7 +103,7 @@ class ChannelTest
     {
         Client client = new Client(listener.getLocalPort(), tracker.tokens().issue(player));
         clients.add(client);
-        ChannelProtocol.Frame welcome = client.next();
+        Wire.Frame welcome = client.next();
         assertNotNull(welcome);
         assertEquals(ChannelProtocol.WELCOME, welcome.type);
         awaitConnected(player.getName());
@@ -125,13 +125,13 @@ class ChannelTest
     {
         String clip = "{\"format\":1,\"name\":\"Wävé\",\"length\":10,\"bones\":{}}";
         byte[] frame = ChannelProtocol.emotePlayed(42, 1500, "wave", clip);
-        ChannelProtocol.Frame decoded = ChannelProtocol.readFrame(new ByteArrayInputStream(frame), ChannelProtocol.MAX_FRAME);
+        Wire.Frame decoded = Wire.readFrame(new ByteArrayInputStream(frame), ChannelProtocol.MAX_FRAME);
         assertEquals(ChannelProtocol.EMOTE_PLAY, decoded.type);
         DataInputStream body = decoded.body();
         assertEquals(42, body.readInt());
         assertEquals(1500, body.readInt());
-        assertEquals("wave", ChannelProtocol.readString(body, ChannelProtocol.MAX_EMOTE_ID));
-        assertEquals(clip, ChannelProtocol.readText(body, ChannelProtocol.MAX_CLIP));
+        assertEquals("wave", Wire.readString(body, ChannelProtocol.MAX_EMOTE_ID));
+        assertEquals(clip, Wire.readText(body, ChannelProtocol.MAX_CLIP));
         assertEquals(0, body.available());
 
         // Exact bytes, so the Rust side can check against the same vector.
@@ -149,7 +149,7 @@ class ChannelTest
         byte[] state = ChannelProtocol.petState(32, 0, -64, 64, -3, ChannelProtocol.PET_SITTING | ChannelProtocol.PET_STILL);
         assertArrayEquals(new byte[] { 0, 0, 0, 10, 0x05, 0, 32, 0, 0, (byte) 0xFF, (byte) 0xC0, 64, (byte) 0xFD, 17 }, state);
         byte[] read = ChannelProtocol.readPetState(
-                ChannelProtocol.readFrame(new ByteArrayInputStream(state), ChannelProtocol.MAX_FRAME).body());
+                Wire.readFrame(new ByteArrayInputStream(state), ChannelProtocol.MAX_FRAME).body());
         assertArrayEquals(new byte[] { 0, 0, 0, 14, 0x05, 0, 0, 0, 7, 0, 32, 0, 0, (byte) 0xFF, (byte) 0xC0, 64, (byte) 0xFD, 17 },
                 ChannelProtocol.petStateOf(7, read));
         assertArrayEquals(new byte[] { 0, 0, 0, 13, 0x04, 0, 0, 0, 7, 0, 0, 5, 3, 0, 2, 'B', 'o' },
@@ -158,16 +158,16 @@ class ChannelTest
                         0, 7, 'o', 'x', 'i', 'd', 'e', '.', 'a',
                         0, 8, '-', 'o', 'x', 'i', 'd', 'e', '.', 'b' },
                 ChannelProtocol.permissions(Arrays.asList("oxide.a", "-oxide.b")));
-        assertNull(ChannelProtocol.readFrame(new ByteArrayInputStream(new byte[0]), 10));
+        assertNull(Wire.readFrame(new ByteArrayInputStream(new byte[0]), 10));
     }
 
     @Test
     void oversizedFramesAreRejected()
     {
         byte[] huge = { 0x7F, 0, 0, 0, 0x10 };
-        assertThrows(IOException.class, () -> ChannelProtocol.readFrame(new ByteArrayInputStream(huge), ChannelProtocol.MAX_FRAME));
+        assertThrows(IOException.class, () -> Wire.readFrame(new ByteArrayInputStream(huge), ChannelProtocol.MAX_FRAME));
         byte[] empty = { 0, 0, 0, 0 };
-        assertThrows(IOException.class, () -> ChannelProtocol.readFrame(new ByteArrayInputStream(empty), ChannelProtocol.MAX_FRAME));
+        assertThrows(IOException.class, () -> Wire.readFrame(new ByteArrayInputStream(empty), ChannelProtocol.MAX_FRAME));
     }
 
     @Test
@@ -201,22 +201,22 @@ class ChannelTest
         Client b = connect(bob);
 
         a.send(ChannelProtocol.emotePlay("wave", "{\"clip\":1}"));
-        ChannelProtocol.Frame played = b.next();
+        Wire.Frame played = b.next();
         assertEquals(ChannelProtocol.EMOTE_PLAY, played.type);
         DataInputStream body = played.body();
         assertEquals(101, body.readInt());
         assertEquals(0, body.readInt());
-        assertEquals("wave", ChannelProtocol.readString(body, ChannelProtocol.MAX_EMOTE_ID));
-        assertEquals("{\"clip\":1}", ChannelProtocol.readText(body, ChannelProtocol.MAX_CLIP));
+        assertEquals("wave", Wire.readString(body, ChannelProtocol.MAX_EMOTE_ID));
+        assertEquals("{\"clip\":1}", Wire.readText(body, ChannelProtocol.MAX_CLIP));
 
         a.send(ChannelProtocol.emoteStop());
-        ChannelProtocol.Frame stopped = b.next();
+        Wire.Frame stopped = b.next();
         assertEquals(ChannelProtocol.EMOTE_STOP, stopped.type);
         assertEquals(101, stopped.body().readInt());
 
         // Nothing is echoed back to the sender: the next thing Alice sees is Bob's emote.
         b.send(ChannelProtocol.emotePlay("clap", "{}"));
-        ChannelProtocol.Frame toAlice = a.next();
+        Wire.Frame toAlice = a.next();
         assertEquals(ChannelProtocol.EMOTE_PLAY, toAlice.type);
         assertEquals(202, toAlice.body().readInt());
     }
@@ -231,13 +231,13 @@ class ChannelTest
 
         FakePlayer bob = new FakePlayer("Bob", 8);
         Client b = connect(bob);
-        ChannelProtocol.Frame played = b.next();
+        Wire.Frame played = b.next();
         assertEquals(ChannelProtocol.EMOTE_PLAY, played.type);
         DataInputStream body = played.body();
         assertEquals(7, body.readInt());
         int elapsed = body.readInt();
         assertTrue(elapsed >= 100 && elapsed < 5000, "elapsed " + elapsed);
-        assertEquals("sit", ChannelProtocol.readString(body, ChannelProtocol.MAX_EMOTE_ID));
+        assertEquals("sit", Wire.readString(body, ChannelProtocol.MAX_EMOTE_ID));
     }
 
     @Test
@@ -251,7 +251,7 @@ class ChannelTest
         assertEquals(ChannelProtocol.EMOTE_PLAY, b.next().type);
 
         tracker.untrack("alice");
-        ChannelProtocol.Frame stopped = b.next();
+        Wire.Frame stopped = b.next();
         assertEquals(ChannelProtocol.EMOTE_STOP, stopped.type);
         assertEquals(11, stopped.body().readInt());
         assertFalse(tracker.isConnected("Alice"));
@@ -267,7 +267,7 @@ class ChannelTest
         a.send(ChannelProtocol.emotePlay("wave", "{}"));
         assertEquals(ChannelProtocol.EMOTE_PLAY, b.next().type);
         a.close();
-        ChannelProtocol.Frame stopped = b.next();
+        Wire.Frame stopped = b.next();
         assertEquals(ChannelProtocol.EMOTE_STOP, stopped.type);
         assertEquals(21, stopped.body().readInt());
     }
@@ -287,11 +287,11 @@ class ChannelTest
         DataInputStream first = b.next().body();
         first.readInt();
         first.readInt();
-        assertEquals("one", ChannelProtocol.readString(first, 64));
+        assertEquals("one", Wire.readString(first, 64));
         DataInputStream second = b.next().body();
         second.readInt();
         second.readInt();
-        assertEquals("three", ChannelProtocol.readString(second, 64));
+        assertEquals("three", Wire.readString(second, 64));
     }
 
     @Test
@@ -320,7 +320,7 @@ class ChannelTest
         assertEquals(ChannelProtocol.EMOTE_PLAY, b.next().type);
         // An EMOTE_PLAY whose clip length runs past the frame.
         a.send(new byte[] { 0, 0, 0, 9, 0x10, 0, 1, 'x', 0, 0, 0x10, 0, 0 });
-        ChannelProtocol.Frame stopped = b.next();
+        Wire.Frame stopped = b.next();
         assertEquals(ChannelProtocol.EMOTE_STOP, stopped.type);
         long deadline = System.currentTimeMillis() + 5000;
         while (tracker.isConnected("Alice"))
@@ -347,19 +347,19 @@ class ChannelTest
         assertTrue(tracker.isConnected("Alice"));
     }
 
-    static void assertStatus(ChannelProtocol.Frame frame, int entityId, int flags) throws IOException
+    static void assertStatus(Wire.Frame frame, int entityId, int flags) throws IOException
     {
         assertStatus(frame, entityId, flags, "");
     }
 
-    static void assertStatus(ChannelProtocol.Frame frame, int entityId, int flags, String petName) throws IOException
+    static void assertStatus(Wire.Frame frame, int entityId, int flags, String petName) throws IOException
     {
         assertNotNull(frame);
         assertEquals(ChannelProtocol.PLAYER_STATUS, frame.type);
         DataInputStream body = frame.body();
         assertEquals(entityId, body.readInt());
         assertEquals(flags, body.readInt());
-        assertEquals(petName, ChannelProtocol.readString(body, ChannelProtocol.MAX_PET_NAME));
+        assertEquals(petName, Wire.readString(body, ChannelProtocol.MAX_PET_NAME));
         assertEquals(0, body.available());
     }
 
@@ -473,7 +473,7 @@ class ChannelTest
         assertStatus(b.next(), 81, 0);
     }
 
-    static void assertPetState(ChannelProtocol.Frame frame, int entityId, int x, int y, int z, int bits) throws IOException
+    static void assertPetState(Wire.Frame frame, int entityId, int x, int y, int z, int bits) throws IOException
     {
         assertNotNull(frame);
         assertEquals(ChannelProtocol.PET_STATE, frame.type);
@@ -548,7 +548,7 @@ class ChannelTest
         assertStatus(a.next(), 112, pet(16));
     }
 
-    static void assertEmote(ChannelProtocol.Frame frame, int type, int entityId) throws IOException
+    static void assertEmote(Wire.Frame frame, int type, int entityId) throws IOException
     {
         assertNotNull(frame);
         assertEquals(type, frame.type);
@@ -676,7 +676,7 @@ class ChannelTest
         a.send(petAt(-16, 0, 0, ChannelProtocol.PET_SPRINTING));
         assertPetState(b.next(), 121, -16, 0, 0, ChannelProtocol.PET_SPRINTING);
         // Half a state is no state: the channel ends, and Bob is told the pet is gone.
-        a.send(new ChannelProtocol.Writer(ChannelProtocol.PET_STATE).writeShort(1).writeShort(2).toFrame());
+        a.send(new Wire.Writer(ChannelProtocol.PET_STATE).writeShort(1).writeShort(2).toFrame());
         assertStatus(b.next(), 121, 0);
     }
 
@@ -703,7 +703,7 @@ class ChannelTest
         int heard = 0;
         while (true)
         {
-            ChannelProtocol.Frame frame = b.next();
+            Wire.Frame frame = b.next();
             if (frame.type == ChannelProtocol.PLAYER_STATUS) break;
             assertEquals(ChannelProtocol.PET_STATE, frame.type);
             DataInputStream body = frame.body();
@@ -747,7 +747,7 @@ class ChannelTest
         a.send(ChannelProtocol.clientStatus(CLIENT, "1", 0, "Ghost"));
         assertStatus(b.next(), 91, 0);
         // An older client's status ends after the flags: a pet with no name.
-        byte[] old = new ChannelProtocol.Writer(ChannelProtocol.CLIENT_STATUS)
+        byte[] old = new Wire.Writer(ChannelProtocol.CLIENT_STATUS)
                 .writeString(CLIENT, 64).writeString("0.9", 64).writeInt(pet(16)).toFrame();
         a.send(old);
         assertStatus(b.next(), 91, pet(16));
@@ -965,10 +965,10 @@ class ChannelTest
         tracker.statuses().sendPermissions(session, new ArrayList<>(staff));
         tracker.statuses().sendPermissions(session, Collections.<String>emptyList());
 
-        ChannelProtocol.Frame first = a.next();
+        Wire.Frame first = a.next();
         assertEquals(ChannelProtocol.PERMISSIONS, first.type);
         assertEquals(staff, ChannelProtocol.readPermissions(first.body()));
-        ChannelProtocol.Frame second = a.next();
+        Wire.Frame second = a.next();
         assertEquals(ChannelProtocol.PERMISSIONS, second.type);
         assertTrue(ChannelProtocol.readPermissions(second.body()).isEmpty());
 
@@ -976,7 +976,7 @@ class ChannelTest
         tracker.statuses().sendPermissions(attached.get(1), Collections.<String>emptyList());
         tracker.statuses().sendPermissions(attached.get(1), Collections.<String>emptyList());
         a.send(ChannelProtocol.emotePlay("wave", "{}"));
-        ChannelProtocol.Frame none = b.next();
+        Wire.Frame none = b.next();
         assertEquals(ChannelProtocol.PERMISSIONS, none.type);
         assertTrue(ChannelProtocol.readPermissions(none.body()).isEmpty());
         // Nobody is sent anyone else's permissions: the next thing Bob sees is the emote.
@@ -1020,7 +1020,7 @@ class ChannelTest
         return new ChannelProtocol.Listed(name, displayName, flags, ChannelProtocol.UNKNOWN_PING);
     }
 
-    static void assertPlayerList(ChannelProtocol.Frame frame, ChannelProtocol.Listed... players) throws IOException
+    static void assertPlayerList(Wire.Frame frame, ChannelProtocol.Listed... players) throws IOException
     {
         assertNotNull(frame);
         assertEquals(ChannelProtocol.PLAYER_LIST, frame.type);
@@ -1071,20 +1071,20 @@ class ChannelTest
         byte[] frame = ChannelProtocol.playerList(many);
         assertTrue(frame.length <= ChannelProtocol.MAX_FRAME);
         List<ChannelProtocol.Listed> read = ChannelProtocol.readPlayerList(
-                ChannelProtocol.readFrame(new ByteArrayInputStream(frame), ChannelProtocol.MAX_FRAME).body());
+                Wire.readFrame(new ByteArrayInputStream(frame), ChannelProtocol.MAX_FRAME).body());
         assertEquals(ChannelProtocol.MAX_LISTED_PLAYERS, read.size());
         // Names too long are cut short at a character.
         assertEquals(longName.substring(0, 32), read.get(0).name);
         assertEquals(longName.substring(0, 100) + longName.substring(0, 28), read.get(0).displayName);
-        assertEquals("ab", ChannelProtocol.fit("ab\uD83D\uDE00", 5));
-        assertEquals("ab\uD83D\uDE00", ChannelProtocol.fit("ab\uD83D\uDE00", 6));
+        assertEquals("ab", Wire.fit("ab\uD83D\uDE00", 5));
+        assertEquals("ab\uD83D\uDE00", Wire.fit("ab\uD83D\uDE00", 6));
         // A ping is told in a short: a longer one as the longest, none below 0 but the unknown.
         assertEquals(ChannelProtocol.MAX_PING, new ChannelProtocol.Listed("A", "", 0, 100_000).ping);
         assertEquals(ChannelProtocol.UNKNOWN_PING, new ChannelProtocol.Listed("A", "", 0, -7).ping);
     }
 
     /** The ping id in a PING frame. */
-    static int pingId(ChannelProtocol.Frame frame) throws IOException
+    static int pingId(Wire.Frame frame) throws IOException
     {
         assertNotNull(frame);
         assertEquals(ChannelProtocol.PING, frame.type);

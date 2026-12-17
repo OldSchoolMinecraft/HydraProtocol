@@ -100,9 +100,9 @@ public class ConnectionListener extends Thread
                 if (stream == null) throw new IOException("no stream opened");
                 stream.setReadTimeout((int) HELLO_TIMEOUT_MILLIS);
                 in = new DataInputStream(new BufferedInputStream(stream.getInputStream()));
-                ChannelProtocol.Frame hello = ChannelProtocol.readFrame(in, ChannelProtocol.MAX_HELLO_FRAME);
+                Wire.Frame hello = Wire.readFrame(in, ChannelProtocol.MAX_HELLO_FRAME);
                 if (hello == null || hello.type != ChannelProtocol.HELLO) throw new IOException("expected HELLO");
-                String token = ChannelProtocol.readString(hello.body(), ChannelProtocol.MAX_TOKEN);
+                String token = Wire.readString(hello.body(), ChannelProtocol.MAX_TOKEN);
                 ChannelPlayer player = tracker.tokens().claim(token);
                 if (player == null) throw new IOException("unknown or expired token");
                 stream.setReadTimeout(0);
@@ -113,8 +113,8 @@ public class ConnectionListener extends Thread
             }
             tracker.attach(session);
             startVoiceAcceptor(multiplexer, session);
-            ChannelProtocol.Frame frame;
-            while ((frame = ChannelProtocol.readFrame(in, ChannelProtocol.MAX_FRAME)) != null)
+            Wire.Frame frame;
+            while ((frame = Wire.readFrame(in, ChannelProtocol.MAX_FRAME)) != null)
             {
                 if (session.isClosed()) break;
                 tracker.handle(session, frame);
@@ -173,14 +173,14 @@ public class ConnectionListener extends Thread
         {
             stream.setReadTimeout((int) HELLO_TIMEOUT_MILLIS);
             DataInputStream in = new DataInputStream(new BufferedInputStream(stream.getInputStream()));
-            ChannelProtocol.Frame hello = ChannelProtocol.readFrame(in, VoiceProtocol.MAX_FRAME);
+            Wire.Frame hello = Wire.readFrame(in, VoiceProtocol.MAX_FRAME);
             if (hello == null || hello.type != VoiceProtocol.HELLO) throw new IOException("expected VOICE_HELLO");
             if (!tracker.voice().settings().enabled) throw new IOException("voice chat is off");
             stream.setReadTimeout(0);
             stream.setWeight(VOICE_WEIGHT);
             session.attachVoice(stream);
-            ChannelProtocol.Frame frame;
-            while ((frame = ChannelProtocol.readFrame(in, VoiceProtocol.MAX_FRAME)) != null && !session.isClosed())
+            Wire.Frame frame;
+            while ((frame = Wire.readFrame(in, VoiceProtocol.MAX_FRAME)) != null && !session.isClosed())
             {
                 // A later client's message this server does not know: skipped.
                 if (frame.type != VoiceProtocol.FRAME) continue;

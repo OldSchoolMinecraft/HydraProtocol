@@ -54,11 +54,11 @@ class VoiceTest
         }
 
         /** The next voice frame this client is sent, or null if none comes in a moment. */
-        ChannelProtocol.Frame heard() throws IOException
+        Wire.Frame heard() throws IOException
         {
             try
             {
-                return ChannelProtocol.readFrame(voiceIn, VoiceProtocol.MAX_FRAME);
+                return Wire.readFrame(voiceIn, VoiceProtocol.MAX_FRAME);
             } catch (SocketTimeoutException e) {
                 return null;
             }
@@ -98,7 +98,7 @@ class VoiceTest
         return fail(name + " has no channel");
     }
 
-    static void assertVoiceConfig(ChannelProtocol.Frame frame, boolean maySpeak, int range, int bitrate) throws IOException
+    static void assertVoiceConfig(Wire.Frame frame, boolean maySpeak, int range, int bitrate) throws IOException
     {
         assertEquals(ChannelProtocol.VOICE_CONFIG, frame.type);
         DataInputStream body = frame.body();
@@ -140,7 +140,7 @@ class VoiceTest
         return talker;
     }
 
-    static void assertHeard(ChannelProtocol.Frame frame, int entityId, int seq, byte... opus) throws IOException
+    static void assertHeard(Wire.Frame frame, int entityId, int seq, byte... opus) throws IOException
     {
         assertNotNull(frame, "a voice frame");
         assertEquals(VoiceProtocol.FRAME, frame.type);
@@ -157,24 +157,24 @@ class VoiceTest
     void framesRoundTrip() throws IOException
     {
         byte[] client = VoiceProtocol.frame(65535, VoiceProtocol.FRAME_END, new byte[] { 1, 2, 3 });
-        ChannelProtocol.Frame frame = ChannelProtocol.readFrame(new java.io.ByteArrayInputStream(client), VoiceProtocol.MAX_FRAME);
+        Wire.Frame frame = Wire.readFrame(new java.io.ByteArrayInputStream(client), VoiceProtocol.MAX_FRAME);
         VoiceProtocol.Voice voice = VoiceProtocol.readFrame(frame);
         assertEquals(65535, voice.seq);
         assertEquals(VoiceProtocol.FRAME_END, voice.flags);
         assertEquals(3, voice.opusLength());
 
         byte[] relayed = VoiceProtocol.frameOf(-7, voice.seq, voice.flags, voice.payload, VoiceProtocol.OPUS_OFFSET, voice.opusLength());
-        DataInputStream body = ChannelProtocol.readFrame(new java.io.ByteArrayInputStream(relayed), VoiceProtocol.MAX_FRAME).body();
+        DataInputStream body = Wire.readFrame(new java.io.ByteArrayInputStream(relayed), VoiceProtocol.MAX_FRAME).body();
         assertEquals(-7, body.readInt());
         assertEquals(65535, body.readUnsignedShort());
         assertEquals(VoiceProtocol.FRAME_END, body.readUnsignedByte());
         assertEquals(3, body.available());
 
         // A frame with no packet, or too big a packet, is the client's mistake.
-        assertThrows(IOException.class, () -> VoiceProtocol.readFrame(ChannelProtocol.readFrame(
-                new java.io.ByteArrayInputStream(new ChannelProtocol.Writer(VoiceProtocol.FRAME).writeShort(1)
+        assertThrows(IOException.class, () -> VoiceProtocol.readFrame(Wire.readFrame(
+                new java.io.ByteArrayInputStream(new Wire.Writer(VoiceProtocol.FRAME).writeShort(1)
                         .writeBytes(new byte[] { 0 }).toFrame()), VoiceProtocol.MAX_FRAME)));
-        assertThrows(IOException.class, () -> VoiceProtocol.readFrame(ChannelProtocol.readFrame(
+        assertThrows(IOException.class, () -> VoiceProtocol.readFrame(Wire.readFrame(
                 new java.io.ByteArrayInputStream(VoiceProtocol.frame(1, 0, new byte[VoiceProtocol.MAX_OPUS + 1])),
                 VoiceProtocol.MAX_FRAME + 1)));
     }
@@ -239,7 +239,7 @@ class VoiceTest
 
         tracker.voice().setMaySpeak(session("Alice"), false);
         // Alice's channel: Bob's status first (he has voice on), then her new config.
-        ChannelProtocol.Frame told;
+        Wire.Frame told;
         do
         {
             told = alice.channel.next();
@@ -273,7 +273,7 @@ class VoiceTest
         Talker bob = join("Bob", 2);
         alice.channel.send(ChannelProtocol.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1", 0));
         // Bob is told Alice plays on Oxide with voice chat on.
-        ChannelProtocol.Frame status;
+        Wire.Frame status;
         do
         {
             status = bob.channel.next();

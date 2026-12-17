@@ -205,7 +205,7 @@ public final class ConnectionTracker
     }
 
     /** One frame from `session`'s client. Throws for a malformed frame, which ends the channel. */
-    public void handle(HydraSession session, ChannelProtocol.Frame frame) throws IOException
+    public void handle(HydraSession session, Wire.Frame frame) throws IOException
     {
         DataInputStream body = frame.body();
         switch (frame.type)

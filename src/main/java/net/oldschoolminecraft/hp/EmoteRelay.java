@@ -53,8 +53,8 @@ public final class EmoteRelay
     /** A client's EMOTE_PLAY: its emote's id and its clip's JSON, neither of them empty. */
     void onPlay(HydraSession session, DataInputStream body) throws IOException
     {
-        String id = ChannelProtocol.readString(body, ChannelProtocol.MAX_EMOTE_ID);
-        String clip = ChannelProtocol.readText(body, ChannelProtocol.MAX_CLIP);
+        String id = Wire.readString(body, ChannelProtocol.MAX_EMOTE_ID);
+        String clip = Wire.readText(body, ChannelProtocol.MAX_CLIP);
         if (id.isEmpty() || clip.isEmpty()) throw new IOException("empty emote");
         long now = System.nanoTime();
         synchronized (tracker.lock)

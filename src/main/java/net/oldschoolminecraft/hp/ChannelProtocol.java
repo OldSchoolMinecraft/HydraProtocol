@@ -1,28 +1,14 @@
 package net.oldschoolminecraft.hp;
 
-import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
-import java.io.DataOutputStream;
-import java.io.EOFException;
 import java.io.IOException;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
  * The Hydra channel protocol (version 1), spoken over one TCPModem stream that the client opens
- * right after the TCPModem handshake. Both directions use the same framing:
- *
- * <pre>
- *   u32 length   bytes that follow (the type and the payload), 1..MAX_FRAME
- *   u8  type
- *   ... payload
- * </pre>
- *
- * Integers are big-endian. A {@code string} is a u16 byte length and UTF-8 bytes; a {@code text}
- * is a u32 byte length and UTF-8 bytes. Frames of unknown types are skipped, so later versions can
- * add messages.
+ * right after the TCPModem handshake, in the frames {@link Wire} describes, of at most
+ * {@link #MAX_FRAME} bytes. Frames of unknown types are skipped, so later versions can add messages.
  *
  * <pre>
  *   HELLO         0x01  C→S  string token          the token from Packet252EstablishConnection
@@ -219,168 +205,24 @@ public final class ChannelProtocol
     {
     }
 
-    /** One decoded frame. */
-    public static final class Frame
-    {
-        public final int type;
-        public final byte[] payload;
-
-        Frame(int type, byte[] payload)
-        {
-            this.type = type;
-            this.payload = payload;
-        }
-
-        public DataInputStream body()
-        {
-            return new DataInputStream(new java.io.ByteArrayInputStream(payload));
-        }
-    }
-
-    /** Reads one frame, or returns null at a clean end of stream between frames. */
-    public static Frame readFrame(InputStream stream, int maxFrame) throws IOException
-    {
-        DataInputStream in = stream instanceof DataInputStream ? (DataInputStream) stream : new DataInputStream(stream);
-        int first = in.read();
-        if (first < 0) return null;
-        int length = (first << 24) | (in.readUnsignedByte() << 16) | (in.readUnsignedByte() << 8) | in.readUnsignedByte();
-        if (length < 1 || length > maxFrame)
-            throw new IOException("frame length " + (length & 0xFFFFFFFFL) + " outside 1.." + maxFrame);
-        int type = in.readUnsignedByte();
-        byte[] payload = new byte[length - 1];
-        in.readFully(payload);
-        return new Frame(type, payload);
-    }
-
-    /** A builder for one frame's payload. */
-    public static final class Writer
-    {
-        private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        private final DataOutputStream out = new DataOutputStream(bytes);
-        private final int type;
-
-        public Writer(int type)
-        {
-            this.type = type;
-        }
-
-        public Writer writeInt(int value)
-        {
-            try
-            {
-                out.writeInt(value);
-            } catch (IOException e) {
-                throw new AssertionError(e);
-            }
-            return this;
-        }
-
-        public Writer writeShort(int value)
-        {
-            try
-            {
-                out.writeShort(value);
-            } catch (IOException e) {
-                throw new AssertionError(e);
-            }
-            return this;
-        }
-
-        public Writer writeBytes(byte[] value)
-        {
-            try
-            {
-                out.write(value, 0, value.length);
-            } catch (IOException e) {
-                throw new AssertionError(e);
-            }
-            return this;
-        }
-
-        public Writer writeString(String value, int maxBytes)
-        {
-            byte[] utf8 = value.getBytes(StandardCharsets.UTF_8);
-            if (utf8.length > maxBytes || utf8.length > 0xFFFF)
-                throw new IllegalArgumentException("string of " + utf8.length + " bytes exceeds " + maxBytes);
-            try
-            {
-                out.writeShort(utf8.length);
-                out.write(utf8);
-            } catch (IOException e) {
-                throw new AssertionError(e);
-            }
-            return this;
-        }
-
-        public Writer writeText(String value, int maxBytes)
-        {
-            byte[] utf8 = value.getBytes(StandardCharsets.UTF_8);
-            if (utf8.length > maxBytes)
-                throw new IllegalArgumentException("text of " + utf8.length + " bytes exceeds " + maxBytes);
-            try
-            {
-                out.writeInt(utf8.length);
-                out.write(utf8);
-            } catch (IOException e) {
-                throw new AssertionError(e);
-            }
-            return this;
-        }
-
-        /** The whole frame, length prefix included. */
-        public byte[] toFrame()
-        {
-            byte[] payload = bytes.toByteArray();
-            int length = payload.length + 1;
-            byte[] frame = new byte[4 + length];
-            frame[0] = (byte) (length >>> 24);
-            frame[1] = (byte) (length >>> 16);
-            frame[2] = (byte) (length >>> 8);
-            frame[3] = (byte) length;
-            frame[4] = (byte) type;
-            System.arraycopy(payload, 0, frame, 5, payload.length);
-            return frame;
-        }
-    }
-
-    public static String readString(DataInputStream in, int maxBytes) throws IOException
-    {
-        int length = in.readUnsignedShort();
-        if (length > maxBytes) throw new IOException("string of " + length + " bytes exceeds " + maxBytes);
-        byte[] utf8 = new byte[length];
-        in.readFully(utf8);
-        return new String(utf8, StandardCharsets.UTF_8);
-    }
-
-    public static String readText(DataInputStream in, int maxBytes) throws IOException
-    {
-        int length = in.readInt();
-        if (length < 0 || length > maxBytes)
-            throw new IOException("text of " + (length & 0xFFFFFFFFL) + " bytes exceeds " + maxBytes);
-        if (length > in.available()) throw new EOFException("text runs past the frame");
-        byte[] utf8 = new byte[length];
-        in.readFully(utf8);
-        return new String(utf8, StandardCharsets.UTF_8);
-    }
-
     public static byte[] hello(String token)
     {
-        return new Writer(HELLO).writeString(token, MAX_TOKEN).toFrame();
+        return new Wire.Writer(HELLO).writeString(token, MAX_TOKEN).toFrame();
     }
 
     public static byte[] welcome()
     {
-        return new Writer(WELCOME).toFrame();
+        return new Wire.Writer(WELCOME).toFrame();
     }
 
     public static byte[] emotePlay(String id, String clip)
     {
-        return new Writer(EMOTE_PLAY).writeString(id, MAX_EMOTE_ID).writeText(clip, MAX_CLIP).toFrame();
+        return new Wire.Writer(EMOTE_PLAY).writeString(id, MAX_EMOTE_ID).writeText(clip, MAX_CLIP).toFrame();
     }
 
     public static byte[] emotePlayed(int entityId, int elapsedMillis, String id, String clip)
     {
-        return new Writer(EMOTE_PLAY)
+        return new Wire.Writer(EMOTE_PLAY)
                 .writeInt(entityId)
                 .writeInt(elapsedMillis)
                 .writeString(id, MAX_EMOTE_ID)
@@ -390,12 +232,12 @@ public final class ChannelProtocol
 
     public static byte[] emoteStop()
     {
-        return new Writer(EMOTE_STOP).toFrame();
+        return new Wire.Writer(EMOTE_STOP).toFrame();
     }
 
     public static byte[] emoteStopped(int entityId)
     {
-        return new Writer(EMOTE_STOP).writeInt(entityId).toFrame();
+        return new Wire.Writer(EMOTE_STOP).writeInt(entityId).toFrame();
     }
 
     public static byte[] clientStatus(String client, String version, int flags)
@@ -405,7 +247,7 @@ public final class ChannelProtocol
 
     public static byte[] clientStatus(String client, String version, int flags, String petName)
     {
-        return new Writer(CLIENT_STATUS)
+        return new Wire.Writer(CLIENT_STATUS)
                 .writeString(client, MAX_CLIENT_STRING)
                 .writeString(version, MAX_CLIENT_STRING)
                 .writeInt(flags)
@@ -420,20 +262,20 @@ public final class ChannelProtocol
 
     public static byte[] playerStatus(int entityId, int flags, String petName)
     {
-        return new Writer(PLAYER_STATUS).writeInt(entityId).writeInt(flags).writeString(petName, MAX_PET_NAME).toFrame();
+        return new Wire.Writer(PLAYER_STATUS).writeInt(entityId).writeInt(flags).writeString(petName, MAX_PET_NAME).toFrame();
     }
 
     /** A client's pet state: offsets in 32nds of a block, yaw and pitch in 256ths of a turn. */
     public static byte[] petState(int x, int y, int z, int yaw, int pitch, int bits)
     {
-        return new Writer(PET_STATE).writeShort(x).writeShort(y).writeShort(z)
-                .writeBytes(new byte[] { (byte) yaw, (byte) pitch, (byte) bits }).toFrame();
+        return new Wire.Writer(PET_STATE).writeShort(x).writeShort(y).writeShort(z)
+                .writeByte(yaw).writeByte(pitch).writeByte(bits).toFrame();
     }
 
     /** Another player's pet state, as {@link #readPetState} read it from that player's client. */
     public static byte[] petStateOf(int entityId, byte[] state)
     {
-        return new Writer(PET_STATE).writeInt(entityId).writeBytes(state).toFrame();
+        return new Wire.Writer(PET_STATE).writeInt(entityId).writeBytes(state).toFrame();
     }
 
     /**
@@ -460,7 +302,7 @@ public final class ChannelProtocol
     public static String readPetName(DataInputStream in) throws IOException
     {
         if (in.available() == 0) return "";
-        return cleanPetName(readString(in, MAX_PET_NAME));
+        return cleanPetName(Wire.readString(in, MAX_PET_NAME));
     }
 
     /**
@@ -509,7 +351,7 @@ public final class ChannelProtocol
     {
         if (nodes.size() > MAX_PERMISSIONS)
             throw new IllegalArgumentException(nodes.size() + " permission nodes exceed " + MAX_PERMISSIONS);
-        Writer writer = new Writer(PERMISSIONS).writeShort(nodes.size());
+        Wire.Writer writer = new Wire.Writer(PERMISSIONS).writeShort(nodes.size());
         for (String node : nodes) writer.writeString(node, MAX_PERMISSION);
         return writer.toFrame();
     }
@@ -522,17 +364,18 @@ public final class ChannelProtocol
     public static byte[] voiceConfig(boolean available, boolean maySpeak, int range, int maxBitrate)
     {
         int flags = (available ? VOICE_AVAILABLE : 0) | (available && maySpeak ? VOICE_MAY_SPEAK : 0);
-        return new Writer(VOICE_CONFIG)
-                .writeBytes(new byte[] { (byte) VOICE_VERSION, (byte) flags })
+        return new Wire.Writer(VOICE_CONFIG)
+                .writeByte(VOICE_VERSION)
+                .writeByte(flags)
                 .writeShort(Math.max(0, Math.min(0xFFFF, range)))
                 .writeInt(maxBitrate)
-                .writeBytes(new byte[] { (byte) VoiceProtocol.FRAME_MILLIS })
+                .writeByte(VoiceProtocol.FRAME_MILLIS)
                 .toFrame();
     }
 
     public static byte[] voiceState(boolean listening)
     {
-        return new Writer(VOICE_STATE).writeBytes(new byte[] { (byte) (listening ? VOICE_LISTENING : 0) }).toFrame();
+        return new Wire.Writer(VOICE_STATE).writeByte(listening ? VOICE_LISTENING : 0).toFrame();
     }
 
     public static List<String> readPermissions(DataInputStream in) throws IOException
@@ -540,7 +383,7 @@ public final class ChannelProtocol
         int count = in.readUnsignedShort();
         if (count > MAX_PERMISSIONS) throw new IOException(count + " permission nodes exceed " + MAX_PERMISSIONS);
         List<String> nodes = new ArrayList<>(count);
-        for (int i = 0; i < count; i++) nodes.add(readString(in, MAX_PERMISSION));
+        for (int i = 0; i < count; i++) nodes.add(Wire.readString(in, MAX_PERMISSION));
         return nodes;
     }
 
@@ -605,10 +448,10 @@ public final class ChannelProtocol
     public static byte[] playerList(List<Listed> players)
     {
         int count = Math.min(players.size(), MAX_LISTED_PLAYERS);
-        Writer writer = new Writer(PLAYER_LIST).writeShort(count);
+        Wire.Writer writer = new Wire.Writer(PLAYER_LIST).writeShort(count);
         for (Listed player : players.subList(0, count))
-            writer.writeString(fit(player.name, MAX_PLAYER_NAME), MAX_PLAYER_NAME)
-                    .writeString(fit(player.displayName, MAX_DISPLAY_NAME), MAX_DISPLAY_NAME)
+            writer.writeString(Wire.fit(player.name, MAX_PLAYER_NAME), MAX_PLAYER_NAME)
+                    .writeString(Wire.fit(player.displayName, MAX_DISPLAY_NAME), MAX_DISPLAY_NAME)
                     .writeInt(player.flags)
                     .writeShort(player.ping);
         return writer.toFrame();
@@ -617,7 +460,7 @@ public final class ChannelProtocol
     /** A PING with `id`, which the client sends straight back. */
     public static byte[] ping(int id)
     {
-        return new Writer(PING).writeInt(id).toFrame();
+        return new Wire.Writer(PING).writeInt(id).toFrame();
     }
 
     public static List<Listed> readPlayerList(DataInputStream in) throws IOException
@@ -626,25 +469,8 @@ public final class ChannelProtocol
         if (count > MAX_LISTED_PLAYERS) throw new IOException(count + " listed players exceed " + MAX_LISTED_PLAYERS);
         List<Listed> players = new ArrayList<>(count);
         for (int i = 0; i < count; i++)
-            players.add(new Listed(readString(in, MAX_PLAYER_NAME), readString(in, MAX_DISPLAY_NAME), in.readInt(),
+            players.add(new Listed(Wire.readString(in, MAX_PLAYER_NAME), Wire.readString(in, MAX_DISPLAY_NAME), in.readInt(),
                     in.readShort()));
         return players;
-    }
-
-    /** `value` cut short at a character, so that its UTF-8 is at most `maxBytes`. */
-    static String fit(String value, int maxBytes)
-    {
-        if (value.getBytes(StandardCharsets.UTF_8).length <= maxBytes) return value;
-        int bytes = 0;
-        int end = 0;
-        while (end < value.length())
-        {
-            int c = value.codePointAt(end);
-            int size = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
-            if (bytes + size > maxBytes) break;
-            bytes += size;
-            end += Character.charCount(c);
-        }
-        return value.substring(0, end);
     }
 }

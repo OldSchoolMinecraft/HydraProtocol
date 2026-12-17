@@ -43,7 +43,7 @@ class WireFormatTest
 
     private static DataInputStream body(byte[] frame) throws IOException
     {
-        return ChannelProtocol.readFrame(new ByteArrayInputStream(frame), ChannelProtocol.MAX_FRAME).body();
+        return Wire.readFrame(new ByteArrayInputStream(frame), ChannelProtocol.MAX_FRAME).body();
     }
 
     private static String repeat(String s, int times)
@@ -122,10 +122,10 @@ class WireFormatTest
         int kitten = ChannelProtocol.FLAG_CLASSIC_WALK | ChannelProtocol.FLAG_PET_YOUNG | 5 << ChannelProtocol.PET_SHIFT;
 
         DataInputStream status = body(ChannelProtocol.clientStatus("Oxide", "1.0", kitten, "  \u0007&cBo§l§ "));
-        line("read.clientStatus", ChannelProtocol.readString(status, ChannelProtocol.MAX_CLIENT_STRING) + "|"
-                + ChannelProtocol.readString(status, ChannelProtocol.MAX_CLIENT_STRING) + "|" + status.readInt() + "|"
+        line("read.clientStatus", Wire.readString(status, ChannelProtocol.MAX_CLIENT_STRING) + "|"
+                + Wire.readString(status, ChannelProtocol.MAX_CLIENT_STRING) + "|" + status.readInt() + "|"
                 + ChannelProtocol.readPetName(status));
-        DataInputStream older = body(new ChannelProtocol.Writer(ChannelProtocol.CLIENT_STATUS)
+        DataInputStream older = body(new Wire.Writer(ChannelProtocol.CLIENT_STATUS)
                 .writeString("Old", 64).writeString("0.9", 64).writeInt(1).toFrame());
         older.skipBytes(2 + 3 + 2 + 3 + 4);
         line("read.petName.absent", "[" + ChannelProtocol.readPetName(older) + "]");
@@ -134,7 +134,7 @@ class WireFormatTest
 
         line("read.petState", Golden.hex(ChannelProtocol.readPetState(body(ChannelProtocol.petState(-512, 512, 0, 1, 2, 3)))));
         line("read.petState.far", ChannelProtocol.readPetState(body(ChannelProtocol.petState(0, 513, 0, 0, 0, 0))));
-        byte[] longer = new ChannelProtocol.Writer(ChannelProtocol.PET_STATE).writeShort(1).writeShort(2).writeShort(3)
+        byte[] longer = new Wire.Writer(ChannelProtocol.PET_STATE).writeShort(1).writeShort(2).writeShort(3)
                 .writeBytes(new byte[] { 4, 5, 6, 7, 8 }).toFrame();
         line("read.petState.longer", Golden.hex(ChannelProtocol.readPetState(body(longer))));
 
@@ -142,9 +142,9 @@ class WireFormatTest
         line("read.playerList", ChannelProtocol.readPlayerList(body(ChannelProtocol.playerList(Arrays.asList(
                 new ChannelProtocol.Listed("Alice", "", 4, 12), new ChannelProtocol.Listed("Bob", "§cB", 12, 70000))))));
         DataInputStream emote = body(ChannelProtocol.emotePlay("x", "{✨}"));
-        line("read.emotePlay", ChannelProtocol.readString(emote, ChannelProtocol.MAX_EMOTE_ID) + "|"
-                + ChannelProtocol.readText(emote, ChannelProtocol.MAX_CLIP));
-        VoiceProtocol.Voice voice = VoiceProtocol.readFrame(ChannelProtocol.readFrame(
+        line("read.emotePlay", Wire.readString(emote, ChannelProtocol.MAX_EMOTE_ID) + "|"
+                + Wire.readText(emote, ChannelProtocol.MAX_CLIP));
+        VoiceProtocol.Voice voice = VoiceProtocol.readFrame(Wire.readFrame(
                 new ByteArrayInputStream(VoiceProtocol.frame(70000, 1, new byte[] { 7, 8 })), VoiceProtocol.MAX_FRAME));
         line("read.voice", voice.seq + "|" + voice.flags + "|" + voice.opusLength() + "|" + Golden.hex(voice.payload));
 
@@ -171,7 +171,7 @@ class WireFormatTest
         line("voiceSettings", describe(new VoiceSettings(true, -3, 1)) + " "
                 + describe(new VoiceSettings(true, 99999, 99999)) + " "
                 + describe(VoiceSettings.OFF));
-        line("fit", ChannelProtocol.fit("aé✨😀b", 6) + "|" + ChannelProtocol.fit("aé✨😀b", 10));
+        line("fit", Wire.fit("aé✨😀b", 6) + "|" + Wire.fit("aé✨😀b", 10));
         line("utf8", new String("✨".getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8));
 
         Golden.check("wire-rules.txt", out.toString());

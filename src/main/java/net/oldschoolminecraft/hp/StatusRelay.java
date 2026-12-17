@@ -40,8 +40,8 @@ public final class StatusRelay
     /** A client's CLIENT_STATUS: what it is, the flags it asks for and its pet's name. */
     void onClientStatus(HydraSession session, DataInputStream body) throws IOException
     {
-        String client = ChannelProtocol.readString(body, ChannelProtocol.MAX_CLIENT_STRING);
-        String version = ChannelProtocol.readString(body, ChannelProtocol.MAX_CLIENT_STRING);
+        String client = Wire.readString(body, ChannelProtocol.MAX_CLIENT_STRING);
+        String version = Wire.readString(body, ChannelProtocol.MAX_CLIENT_STRING);
         int flags = body.readInt();
         String petName = ChannelProtocol.readPetName(body);
         session.setClient((client + " " + version).trim());
