@@ -1,0 +1,11 @@
+read.clientStatus Oxide|1.0|1283|&cBol
+read.petName.absent []
+read.petName.long abababababababababababababababab
+read.petName.plain B&lo&&z!&
+read.petState fe0002000000010203
+read.petState.far null
+read.petState.longer 000100020003040506
+read.permissions [oxide.a, -oxide.b]
+read.playerList [Alice 4 12ms, Bob (§cB) 12 32767ms]
+read.emotePlay x|{✨}
+read.voice 4464|1|2|1170010708

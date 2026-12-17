@@ -100,11 +100,7 @@ public class ConnectionListener extends Thread
                 if (stream == null) throw new IOException("no stream opened");
                 stream.setReadTimeout((int) HELLO_TIMEOUT_MILLIS);
                 in = new DataInputStream(new BufferedInputStream(stream.getInputStream()));
-                ChannelProtocol.Frame hello = ChannelProtocol.readFrame(in, ChannelProtocol.MAX_HELLO_FRAME);
-                if (hello == null || hello.type != ChannelProtocol.HELLO) throw new IOException("expected HELLO");
-                String token = ChannelProtocol.readString(hello.body(), ChannelProtocol.MAX_TOKEN);
-                ChannelPlayer player = tracker.claim(token);
-                if (player == null) throw new IOException("unknown or expired token");
+                ChannelPlayer player = readHello(in);
                 stream.setReadTimeout(0);
                 session = new HydraSession(player, multiplexer, stream);
                 System.out.println("[HydraProtocol] Channel open for " + player.getName());
@@ -113,26 +109,39 @@ public class ConnectionListener extends Thread
             }
             tracker.attach(session);
             startVoiceAcceptor(multiplexer, session);
-            ChannelProtocol.Frame frame;
-            while ((frame = ChannelProtocol.readFrame(in, ChannelProtocol.MAX_FRAME)) != null)
-            {
-                if (session.isClosed()) break;
+            Wire.Frame frame;
+            while ((frame = Wire.readFrame(in, ChannelProtocol.MAX_FRAME)) != null && !session.isClosed())
                 tracker.handle(session, frame);
-            }
         } catch (IOException e) {
             String who = session != null ? session.getPlayer().getName() : String.valueOf(socket.getRemoteSocketAddress());
             if (session == null || !session.isClosed())
                 System.out.println("[HydraProtocol] Channel for " + who + " ended: " + e.getMessage());
         } finally {
-            if (session != null)
-            {
-                tracker.detach(session);
-                session.close();
-            } else if (multiplexer != null) {
-                multiplexer.close();
-            } else {
-                closeQuietly(socket);
-            }
+            close(socket, multiplexer, session);
+        }
+    }
+
+    /** The channel's first frame, its HELLO: the player whose token it brings. */
+    private ChannelPlayer readHello(DataInputStream in) throws IOException
+    {
+        Wire.Frame hello = Wire.readFrame(in, ChannelProtocol.MAX_HELLO_FRAME);
+        if (hello == null || hello.type != ChannelProtocol.HELLO) throw new IOException("expected HELLO");
+        ChannelPlayer player = tracker.tokens().claim(Wire.readString(hello.body(), ChannelProtocol.MAX_TOKEN));
+        if (player == null) throw new IOException("unknown or expired token");
+        return player;
+    }
+
+    /** Ends a connection as far as it got: its channel, else its multiplexer, else its socket. */
+    private void close(Socket socket, SocketMultiplexer multiplexer, HydraSession session)
+    {
+        if (session != null)
+        {
+            tracker.detach(session);
+            session.close();
+        } else if (multiplexer != null) {
+            multiplexer.close();
+        } else {
+            closeQuietly(socket);
         }
     }
 
@@ -173,14 +182,14 @@ public class ConnectionListener extends Thread
         {
             stream.setReadTimeout((int) HELLO_TIMEOUT_MILLIS);
             DataInputStream in = new DataInputStream(new BufferedInputStream(stream.getInputStream()));
-            ChannelProtocol.Frame hello = ChannelProtocol.readFrame(in, VoiceProtocol.MAX_FRAME);
+            Wire.Frame hello = Wire.readFrame(in, VoiceProtocol.MAX_FRAME);
             if (hello == null || hello.type != VoiceProtocol.HELLO) throw new IOException("expected VOICE_HELLO");
-            if (!tracker.voiceSettings().enabled) throw new IOException("voice chat is off");
+            if (!tracker.voice().settings().enabled) throw new IOException("voice chat is off");
             stream.setReadTimeout(0);
             stream.setWeight(VOICE_WEIGHT);
             session.attachVoice(stream);
-            ChannelProtocol.Frame frame;
-            while ((frame = ChannelProtocol.readFrame(in, VoiceProtocol.MAX_FRAME)) != null && !session.isClosed())
+            Wire.Frame frame;
+            while ((frame = Wire.readFrame(in, VoiceProtocol.MAX_FRAME)) != null && !session.isClosed())
             {
                 // A later client's message this server does not know: skipped.
                 if (frame.type != VoiceProtocol.FRAME) continue;

@@ -34,7 +34,7 @@ public class PlayerHandler implements Listener
         Player player = event.getPlayer();
         if (!plugin.isChannelAvailable() || !isHydraClient(player.getBitFlags())) return;
 
-        String token = plugin.getTracker().issueToken(new BukkitChannelPlayer(player));
+        String token = plugin.getTracker().tokens().issue(new BukkitChannelPlayer(player));
         ((CraftPlayer) player).getHandle().netServerHandler.sendPacket(new Packet252EstablishConnection(
                 plugin.getAdvertisedHost(), plugin.getAdvertisedPort(), ChannelProtocol.VERSION, token));
     }

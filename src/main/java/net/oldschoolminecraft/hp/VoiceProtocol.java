@@ -9,7 +9,7 @@ import java.io.IOException;
  * on its voice goes up that stream and the voices it is to hear come down it. Nothing else does, so
  * a big message on the channel's own stream (an emote's clip) never holds a voice up behind it, and
  * the game's own connection carries none of it. The framing is the channel's
- * ({@link ChannelProtocol#readFrame}):
+ * ({@link Wire}):
  *
  * <pre>
  *   VOICE_HELLO 0x01  C→S  u8 version          this stream is the client's voice
@@ -47,27 +47,12 @@ public final class VoiceProtocol
     {
     }
 
-    public static byte[] hello()
-    {
-        return new ChannelProtocol.Writer(HELLO).writeBytes(new byte[] { (byte) ChannelProtocol.VOICE_VERSION }).toFrame();
-    }
-
-    /** A client's frame. */
-    public static byte[] frame(int seq, int flags, byte[] opus)
-    {
-        return new ChannelProtocol.Writer(FRAME).writeShort(seq).writeBytes(new byte[] { (byte) flags })
-                .writeBytes(opus).toFrame();
-    }
-
     /** A speaker's frame as listeners are sent it. */
     public static byte[] frameOf(int entityId, int seq, int flags, byte[] opus, int offset, int length)
     {
+        // Written by hand, not with a Wire.Writer: this runs for every listener of every voice frame.
         byte[] frame = new byte[5 + 4 + 2 + 1 + length];
-        int bodyLength = frame.length - 4;
-        frame[0] = (byte) (bodyLength >>> 24);
-        frame[1] = (byte) (bodyLength >>> 16);
-        frame[2] = (byte) (bodyLength >>> 8);
-        frame[3] = (byte) bodyLength;
+        Wire.putLength(frame);
         frame[4] = (byte) FRAME;
         frame[5] = (byte) (entityId >>> 24);
         frame[6] = (byte) (entityId >>> 16);
@@ -105,7 +90,7 @@ public final class VoiceProtocol
     public static final int OPUS_OFFSET = 3;
 
     /** Reads a client's VOICE_FRAME; throws for one with no packet or too big a one. */
-    public static Voice readFrame(ChannelProtocol.Frame frame) throws IOException
+    public static Voice readFrame(Wire.Frame frame) throws IOException
     {
         if (frame.payload.length <= OPUS_OFFSET) throw new IOException("voice frame without a packet");
         if (frame.payload.length - OPUS_OFFSET > MAX_OPUS)

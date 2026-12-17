@@ -39,7 +39,7 @@ class VoiceTest
             voice = channel.mux.createStream();
             voice.setReadTimeout(300);
             voiceIn = new DataInputStream(new BufferedInputStream(voice.getInputStream()));
-            sendVoiceFrame(VoiceProtocol.hello());
+            sendVoiceFrame(ClientMessages.voiceHello());
         }
 
         void sendVoiceFrame(byte[] frame) throws IOException
@@ -50,15 +50,15 @@ class VoiceTest
 
         void speak(int seq, byte... opus) throws IOException
         {
-            sendVoiceFrame(VoiceProtocol.frame(seq, 0, opus));
+            sendVoiceFrame(ClientMessages.voiceFrame(seq, 0, opus));
         }
 
         /** The next voice frame this client is sent, or null if none comes in a moment. */
-        ChannelProtocol.Frame heard() throws IOException
+        Wire.Frame heard() throws IOException
         {
             try
             {
-                return ChannelProtocol.readFrame(voiceIn, VoiceProtocol.MAX_FRAME);
+                return Wire.readFrame(voiceIn, VoiceProtocol.MAX_FRAME);
             } catch (SocketTimeoutException e) {
                 return null;
             }
@@ -78,7 +78,7 @@ class VoiceTest
     void start() throws IOException
     {
         tracker = new ConnectionTracker(30, TimeUnit.SECONDS);
-        tracker.setVoiceSettings(new ConnectionTracker.VoiceSettings(true, 48, 24000));
+        tracker.voice().setSettings(new VoiceSettings(true, 48, 24000));
         listener = new ConnectionListener("127.0.0.1", 0, tracker);
         listener.start();
     }
@@ -98,7 +98,7 @@ class VoiceTest
         return fail(name + " has no channel");
     }
 
-    static void assertVoiceConfig(ChannelProtocol.Frame frame, boolean maySpeak, int range, int bitrate) throws IOException
+    static void assertVoiceConfig(Wire.Frame frame, boolean maySpeak, int range, int bitrate) throws IOException
     {
         assertEquals(ChannelProtocol.VOICE_CONFIG, frame.type);
         DataInputStream body = frame.body();
@@ -115,7 +115,7 @@ class VoiceTest
     Talker join(String name, int entityId) throws Exception
     {
         ChannelTest.FakePlayer player = new ChannelTest.FakePlayer(name, entityId);
-        ChannelTest.Client client = new ChannelTest.Client(listener.getLocalPort(), tracker.issueToken(player));
+        ChannelTest.Client client = new ChannelTest.Client(listener.getLocalPort(), tracker.tokens().issue(player));
         Talker talker = new Talker(player, client);
         talkers.add(talker);
         assertEquals(ChannelProtocol.WELCOME, client.next().type);
@@ -127,12 +127,12 @@ class VoiceTest
             assertTrue(System.currentTimeMillis() < deadline, name + " never connected");
             Thread.sleep(10);
         }
-        tracker.setMaySpeak(session(name), true);
+        tracker.voice().setMaySpeak(session(name), true);
         assertVoiceConfig(client.next(), true, 48, 24000);
-        client.send(ChannelProtocol.voiceState(true));
+        client.send(ClientMessages.voiceState(true));
         talker.openVoice();
         deadline = System.currentTimeMillis() + 5000;
-        while (!session(name).voiceListening || !session(name).hasVoice())
+        while (!tracker.voice().isListening(session(name)) || !session(name).hasVoice())
         {
             assertTrue(System.currentTimeMillis() < deadline, name + " never opened voice");
             Thread.sleep(10);
@@ -140,7 +140,7 @@ class VoiceTest
         return talker;
     }
 
-    static void assertHeard(ChannelProtocol.Frame frame, int entityId, int seq, byte... opus) throws IOException
+    static void assertHeard(Wire.Frame frame, int entityId, int seq, byte... opus) throws IOException
     {
         assertNotNull(frame, "a voice frame");
         assertEquals(VoiceProtocol.FRAME, frame.type);
@@ -156,26 +156,26 @@ class VoiceTest
     @Test
     void framesRoundTrip() throws IOException
     {
-        byte[] client = VoiceProtocol.frame(65535, VoiceProtocol.FRAME_END, new byte[] { 1, 2, 3 });
-        ChannelProtocol.Frame frame = ChannelProtocol.readFrame(new java.io.ByteArrayInputStream(client), VoiceProtocol.MAX_FRAME);
+        byte[] client = ClientMessages.voiceFrame(65535, VoiceProtocol.FRAME_END, new byte[] { 1, 2, 3 });
+        Wire.Frame frame = Wire.readFrame(new java.io.ByteArrayInputStream(client), VoiceProtocol.MAX_FRAME);
         VoiceProtocol.Voice voice = VoiceProtocol.readFrame(frame);
         assertEquals(65535, voice.seq);
         assertEquals(VoiceProtocol.FRAME_END, voice.flags);
         assertEquals(3, voice.opusLength());
 
         byte[] relayed = VoiceProtocol.frameOf(-7, voice.seq, voice.flags, voice.payload, VoiceProtocol.OPUS_OFFSET, voice.opusLength());
-        DataInputStream body = ChannelProtocol.readFrame(new java.io.ByteArrayInputStream(relayed), VoiceProtocol.MAX_FRAME).body();
+        DataInputStream body = Wire.readFrame(new java.io.ByteArrayInputStream(relayed), VoiceProtocol.MAX_FRAME).body();
         assertEquals(-7, body.readInt());
         assertEquals(65535, body.readUnsignedShort());
         assertEquals(VoiceProtocol.FRAME_END, body.readUnsignedByte());
         assertEquals(3, body.available());
 
         // A frame with no packet, or too big a packet, is the client's mistake.
-        assertThrows(IOException.class, () -> VoiceProtocol.readFrame(ChannelProtocol.readFrame(
-                new java.io.ByteArrayInputStream(new ChannelProtocol.Writer(VoiceProtocol.FRAME).writeShort(1)
+        assertThrows(IOException.class, () -> VoiceProtocol.readFrame(Wire.readFrame(
+                new java.io.ByteArrayInputStream(new Wire.Writer(VoiceProtocol.FRAME).writeShort(1)
                         .writeBytes(new byte[] { 0 }).toFrame()), VoiceProtocol.MAX_FRAME)));
-        assertThrows(IOException.class, () -> VoiceProtocol.readFrame(ChannelProtocol.readFrame(
-                new java.io.ByteArrayInputStream(VoiceProtocol.frame(1, 0, new byte[VoiceProtocol.MAX_OPUS + 1])),
+        assertThrows(IOException.class, () -> VoiceProtocol.readFrame(Wire.readFrame(
+                new java.io.ByteArrayInputStream(ClientMessages.voiceFrame(1, 0, new byte[VoiceProtocol.MAX_OPUS + 1])),
                 VoiceProtocol.MAX_FRAME + 1)));
     }
 
@@ -185,7 +185,7 @@ class VoiceTest
         Talker alice = join("Alice", 1);
         Talker bob = join("Bob", 2);
         Talker carol = join("Carol", 3);
-        tracker.setVoiceListeners(session("Alice"), Arrays.asList(session("Bob"), session("Alice")));
+        tracker.voice().setListeners(session("Alice"), Arrays.asList(session("Bob"), session("Alice")));
 
         alice.speak(1, (byte) 10, (byte) 11);
         assertHeard(bob.heard(), 1, 1, (byte) 10, (byte) 11);
@@ -203,10 +203,10 @@ class VoiceTest
     {
         Talker alice = join("Alice", 1);
         Talker bob = join("Bob", 2);
-        tracker.setVoiceListeners(session("Alice"), Collections.singletonList(session("Bob")));
-        tracker.setVoiceListeners(session("Bob"), Collections.singletonList(session("Alice")));
+        tracker.voice().setListeners(session("Alice"), Collections.singletonList(session("Bob")));
+        tracker.voice().setListeners(session("Bob"), Collections.singletonList(session("Alice")));
 
-        bob.channel.send(ChannelProtocol.voiceState(false));
+        bob.channel.send(ClientMessages.voiceState(false));
         awaitListening("Bob", false);
         alice.speak(1, (byte) 1);
         assertNull(bob.heard(), "Bob turned voice chat off");
@@ -214,7 +214,7 @@ class VoiceTest
         bob.speak(1, (byte) 2);
         assertNull(alice.heard());
 
-        bob.channel.send(ChannelProtocol.voiceState(true));
+        bob.channel.send(ClientMessages.voiceState(true));
         awaitListening("Bob", true);
         alice.speak(2, (byte) 3);
         assertHeard(bob.heard(), 1, 2, (byte) 3);
@@ -223,7 +223,7 @@ class VoiceTest
     void awaitListening(String name, boolean listening) throws InterruptedException
     {
         long deadline = System.currentTimeMillis() + 5000;
-        while (session(name).voiceListening != listening)
+        while (tracker.voice().isListening(session(name)) != listening)
         {
             assertTrue(System.currentTimeMillis() < deadline);
             Thread.sleep(10);
@@ -235,11 +235,11 @@ class VoiceTest
     {
         Talker alice = join("Alice", 1);
         Talker bob = join("Bob", 2);
-        tracker.setVoiceListeners(session("Alice"), Collections.singletonList(session("Bob")));
+        tracker.voice().setListeners(session("Alice"), Collections.singletonList(session("Bob")));
 
-        tracker.setMaySpeak(session("Alice"), false);
+        tracker.voice().setMaySpeak(session("Alice"), false);
         // Alice's channel: Bob's status first (he has voice on), then her new config.
-        ChannelProtocol.Frame told;
+        Wire.Frame told;
         do
         {
             told = alice.channel.next();
@@ -248,7 +248,7 @@ class VoiceTest
         alice.speak(1, (byte) 1);
         assertNull(bob.heard());
 
-        tracker.setMaySpeak(session("Alice"), true);
+        tracker.voice().setMaySpeak(session("Alice"), true);
         alice.speak(2, (byte) 2);
         assertHeard(bob.heard(), 1, 2, (byte) 2);
     }
@@ -258,11 +258,11 @@ class VoiceTest
     {
         Talker alice = join("Alice", 1);
         Talker bob = join("Bob", 2);
-        tracker.setVoiceListeners(session("Alice"), Collections.singletonList(session("Bob")));
-        for (int seq = 0; seq < ConnectionTracker.MAX_VOICE_FRAMES_PER_SECOND + 40; seq++) alice.speak(seq, (byte) seq);
+        tracker.voice().setListeners(session("Alice"), Collections.singletonList(session("Bob")));
+        for (int seq = 0; seq < VoiceRelay.MAX_FRAMES_PER_SECOND + 40; seq++) alice.speak(seq, (byte) seq);
         int heard = 0;
         while (bob.heard() != null) heard++;
-        assertTrue(heard <= ConnectionTracker.MAX_VOICE_FRAMES_PER_SECOND, heard + " frames passed on in a second");
+        assertTrue(heard <= VoiceRelay.MAX_FRAMES_PER_SECOND, heard + " frames passed on in a second");
         assertTrue(heard > 0);
     }
 
@@ -271,9 +271,9 @@ class VoiceTest
     {
         Talker alice = join("Alice", 1);
         Talker bob = join("Bob", 2);
-        alice.channel.send(ChannelProtocol.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1", 0));
+        alice.channel.send(ClientMessages.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1", 0));
         // Bob is told Alice plays on Oxide with voice chat on.
-        ChannelProtocol.Frame status;
+        Wire.Frame status;
         do
         {
             status = bob.channel.next();
@@ -282,7 +282,7 @@ class VoiceTest
         assertEquals(1, body.readInt());
         assertEquals(ChannelProtocol.FLAG_OXIDE | ChannelProtocol.FLAG_VOICE, body.readInt());
 
-        alice.channel.send(ChannelProtocol.voiceState(false));
+        alice.channel.send(ClientMessages.voiceState(false));
         do
         {
             status = bob.channel.next();
@@ -295,9 +295,9 @@ class VoiceTest
     @Test
     void noVoiceConfigWhileVoiceChatHasAlwaysBeenOff() throws Exception
     {
-        tracker.setVoiceSettings(ConnectionTracker.VoiceSettings.OFF);
+        tracker.voice().setSettings(VoiceSettings.OFF);
         ChannelTest.FakePlayer player = new ChannelTest.FakePlayer("Dave", 4);
-        ChannelTest.Client client = new ChannelTest.Client(listener.getLocalPort(), tracker.issueToken(player));
+        ChannelTest.Client client = new ChannelTest.Client(listener.getLocalPort(), tracker.tokens().issue(player));
         talkers.add(new Talker(player, client));
         assertEquals(ChannelProtocol.WELCOME, client.next().type);
         client.stream.setReadTimeout(300);

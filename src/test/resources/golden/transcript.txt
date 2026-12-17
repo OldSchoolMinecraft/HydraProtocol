@@ -1,0 +1,77 @@
+== alice joins
+  * attached Alice
+  alice <- 02 
+  alice <- 30 0101003000005dc014
+== bob joins
+  * attached Bob
+  bob <- 02 
+  bob <- 30 0101003000005dc014
+== alice and bob see each other
+== alice says she is Oxide, walks classic and has a young pet called Bo
+  * pet name to check for Alice
+  bob <- 04 00000065000000040000
+== alice's permissions allow the walk and the pet
+  bob <- 04 00000065000005070000
+== the filter lets Bo by
+  bob <- 04 00000065000005070002426f
+== alice is sent her permissions, twice the same
+  alice <- 20 0002000a6f786964652e70657473000a2d6f786964652e666c79
+== bob is near alice's pet, and it sits
+  bob <- 05 0000006500200000ffc040fd01
+== alice's pet is said to be too far away
+== bob waves
+  alice <- 10 000000ca(elapsed)0004776176650000000a7b22636c6970223a317d
+== carol joins, seen by nobody yet
+  * attached Carol
+  carol <- 02 
+  carol <- 30 0101003000005dc014
+== carol can see alice
+  carol <- 04 00000065000005070002426f
+== carol can see bob
+  carol <- 10 000000ca(elapsed)0004776176650000000a7b22636c6970223a317d
+== carol is near alice's pet
+  carol <- 05 0000006500200000ffc040fd01
+== carol walks classic on another client
+  alice <- 04 0000012f000000010000
+  bob <- 04 0000012f000000010000
+== carol is sent the player list, twice the same
+  carol <- 06 00040005416c696365000000000004ffff0003426f620008c2a763426f62627900000000ffff00054361726f6c000000000000ffff000444617665000000000000ffff
+== everyone is pinged
+  alice <- 07 00000001
+  bob <- 07 00000001
+  carol <- 07 00000001
+== alice may speak
+  alice <- 30 0103003000005dc014
+== bob, not on Oxide, turns voice chat on
+== alice turns voice chat on
+  bob <- 04 000000650000050f0002426f
+  carol <- 04 000000650000050f0002426f
+== the server turns voice chat off
+  bob <- 04 00000065000005070002426f
+  carol <- 04 00000065000005070002426f
+== alice puts her pet away
+  bob <- 04 00000065000000050000
+  carol <- 04 00000065000000050000
+== alice takes it out again
+  bob <- 04 00000065000005070002426f
+  carol <- 04 00000065000005070002426f
+== alice loses her permissions
+  bob <- 04 00000065000000040000
+  carol <- 04 00000065000000040000
+== carol can no longer see alice
+  carol <- 04 00000065000000000000
+== carol can no longer see bob
+  carol <- 11 000000ca
+== bob stops waving
+  alice <- 11 000000ca
+== alice opens a second channel
+  * attached Alice
+  alice <- (channel ended)
+  bob <- 04 00000065000000000000
+  alice again <- 02 
+== bob leaves the game
+  bob <- (channel ended)
+== carol says HELLO twice
+  carol <- (channel ended)
+== the server shuts down
+  alice again <- (channel ended)

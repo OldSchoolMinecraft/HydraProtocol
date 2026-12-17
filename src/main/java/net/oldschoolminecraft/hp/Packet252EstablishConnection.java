@@ -6,6 +6,9 @@ import net.minecraft.server.Packet;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.lang.reflect.Field;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * Server to client only: offers a Hydra client the TCPModem side channel at host:port. The token is
@@ -66,5 +69,39 @@ public class Packet252EstablishConnection extends Packet
     public int a()
     {
         return 2 + host.length() * 2 + 4 + 4 + 2 + token.length() * 2;
+    }
+
+    /**
+     * Puts this packet in the server's packet tables, so it can be sent. After /reload the old class
+     * loader's class is still registered under the id, so that entry is replaced.
+     */
+    static void register()
+    {
+        try
+        {
+            Packet.registerPacket(ID, true, false, Packet252EstablishConnection.class);
+            return;
+        } catch (IllegalArgumentException duplicate) {
+            // Registered by an earlier load of this plugin.
+        }
+        try
+        {
+            Map<?, ?> idToClass = (Map<?, ?>) packetTable("packetIdToClassMap");
+            Map<?, ?> classToId = (Map<?, ?>) packetTable("packetClassToIdMap");
+            Object stale = idToClass.remove(ID);
+            if (stale != null) classToId.remove(stale);
+            ((Set<?>) packetTable("clientPacketIdList")).remove(ID);
+            ((Set<?>) packetTable("serverPacketIdList")).remove(ID);
+            Packet.registerPacket(ID, true, false, Packet252EstablishConnection.class);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            System.err.println("[HydraProtocol] Could not register Packet252EstablishConnection: " + e);
+        }
+    }
+
+    private static Object packetTable(String name) throws ReflectiveOperationException
+    {
+        Field field = Packet.class.getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(null);
     }
 }

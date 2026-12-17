@@ -1,0 +1,12 @@
+allowedFlags.none 0
+allowedFlags.walk 1
+allowedFlags.pets 65282
+allowedFlags.both 65283
+filter [oxide.a, -oxide.b, oxidex, -oxide]
+filter.null []
+filter.many 256 oxide.n255
+listed.with A 4 32767ms / A 4 9ms
+hydraBits true
+voiceSettings true/0/6000 true/65535/64000 false/0/6000
+fit aé✨|aé✨😀
+utf8 ✨
