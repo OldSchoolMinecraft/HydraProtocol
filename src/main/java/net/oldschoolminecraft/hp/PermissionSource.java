@@ -49,6 +49,19 @@ final class PermissionSource
         System.err.println("[HydraProtocol] Could not read permissions from PermissionsEx: " + e);
     }
 
+    /** The player's rank's prefix and suffix from PermissionsEx; empty without it. */
+    String[] prefixAndSuffix(Player player)
+    {
+        if (!usesPermissionsEx()) return new String[] { "", "" };
+        try
+        {
+            return new String[] { PexPermissions.prefix(player), PexPermissions.suffix(player) };
+        } catch (RuntimeException | LinkageError e) {
+            warn(e);
+            return new String[] { "", "" };
+        }
+    }
+
     /** The nodes the player's client is to be told, already filtered and in order. */
     List<String> oxideNodes(Player player)
     {

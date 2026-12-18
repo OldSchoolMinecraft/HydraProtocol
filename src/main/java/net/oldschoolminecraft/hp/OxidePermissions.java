@@ -29,6 +29,11 @@ public final class OxidePermissions
      * ({@code voice.require-permission}). Without that option everyone may speak.
      */
     public static final String VOICE_SPEAK = "oxide.voice.speak";
+    /**
+     * The node that lets a player play any emote where {@code emotes.mode} is {@code allowlist}:
+     * their emotes are passed on whether or not their clip is listed.
+     */
+    public static final String EMOTES_ANY = "oxide.emotes.any";
 
     private OxidePermissions()
     {

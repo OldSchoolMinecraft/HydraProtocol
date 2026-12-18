@@ -222,6 +222,45 @@ class ChannelTest
     }
 
     @Test
+    void emotesTheServerDoesNotAllowReachNobody() throws Exception
+    {
+        String allowedClip = "{\"wave\": 1}";
+        tracker.emotes().setPolicy(new EmotePolicy(EmotePolicy.Mode.ALLOWLIST,
+                java.util.Collections.singletonMap(EmoteHash.of(allowedClip), "wave"), false));
+        FakePlayer alice = new FakePlayer("Alice", 41);
+        FakePlayer bob = new FakePlayer("Bob", 42);
+        Client a = connect(alice);
+        Client b = connect(bob);
+
+        // Laid out otherwise, it is still the clip that was allowed.
+        a.send(ClientMessages.emotePlay("wave", "{\"wave\":1}"));
+        assertEmote(b.next(), ChannelProtocol.EMOTE_PLAY, 41);
+
+        Thread.sleep(TimeUnit.NANOSECONDS.toMillis(EmoteRelay.MIN_PLAY_INTERVAL_NANOS) + 50);
+        a.send(ClientMessages.emotePlay("dab", "{\"dab\":1}"));
+        // Alice is told; Bob sees her wave end, as her client has moved on from it.
+        Wire.Frame denied = a.next();
+        assertEquals(ChannelProtocol.EMOTE_DENIED, denied.type);
+        DataInputStream body = denied.body();
+        assertEquals("dab", Wire.readString(body, ChannelProtocol.MAX_EMOTE_ID));
+        assertFalse(Wire.readString(body, ChannelProtocol.MAX_DENIED_MESSAGE).isEmpty());
+        assertEmote(b.next(), ChannelProtocol.EMOTE_STOP, 41);
+
+        // The operator sees both, and which got through.
+        java.util.List<EmoteRelay.Played> recent = tracker.emotes().recent();
+        assertEquals("dab", recent.get(0).id);
+        assertFalse(recent.get(0).allowed);
+        assertEquals(EmoteHash.of("{\"dab\":1}"), recent.get(0).hash);
+        assertTrue(recent.get(1).allowed);
+
+        // A player with oxide.emotes.any plays what they like; a late joiner sees it.
+        tracker.emotes().setUnrestricted(tracker.session("Alice"), true);
+        Thread.sleep(TimeUnit.NANOSECONDS.toMillis(EmoteRelay.MIN_PLAY_INTERVAL_NANOS) + 50);
+        a.send(ClientMessages.emotePlay("dab", "{\"dab\":1}"));
+        assertEmote(b.next(), ChannelProtocol.EMOTE_PLAY, 41);
+    }
+
+    @Test
     void lateJoinersSeeEmotesAlreadyPlaying() throws Exception
     {
         FakePlayer alice = new FakePlayer("Alice", 7);

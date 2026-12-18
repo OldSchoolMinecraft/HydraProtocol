@@ -35,6 +35,8 @@ final class PlayerSync
     /** Whether voice chat needs oxide.voice.speak, and the players muted in it, by lower-case name. */
     private final boolean voiceNeedsPermission;
     private final Set<String> voiceMuted = Collections.synchronizedSet(new LinkedHashSet<>());
+    /** {@code player-list.format}: how a listed player's prefix, name and suffix are laid out. */
+    private final String listFormat;
     /** The blocked pet name each channel's player was last told of, so they are told once. */
     private final Map<HydraSession, String> warnedPetNames = new WeakHashMap<>();
 
@@ -48,10 +50,25 @@ final class PlayerSync
         this.permissions = permissions;
         this.petNames = petNames;
         voiceNeedsPermission = config.getBooleanOption("voice.require-permission", false);
+        listFormat = config.getString("player-list.format", ListNames.DEFAULT_FORMAT);
         for (String name : config.getStringList("voice.muted", new ArrayList<>()))
             voiceMuted.add(name.toLowerCase(Locale.ROOT));
         tracker.voice().setSettings(new VoiceSettings(config.getBooleanOption("voice.enabled", true),
                 config.getIntOption("voice.range", 48), config.getIntOption("voice.max-bitrate", 32000)));
+        List<String> problems = new ArrayList<>();
+        tracker.emotes().setPolicy(EmotePolicy.from(config.getString("emotes.mode", "all"),
+                config.getBooleanOption("emotes.allow-builtin", true),
+                config.getStringList("emotes.allowed", new ArrayList<>()), problems));
+        for (String problem : problems) System.err.println("[HydraProtocol] " + problem);
+    }
+
+    /** Puts a changed emote policy into effect and into the config. */
+    void setEmotePolicy(EmotePolicy policy)
+    {
+        tracker.emotes().setPolicy(policy);
+        config.setProperty("emotes.mode", policy.mode().toString());
+        config.setProperty("emotes.allowed", policy.configEntries());
+        config.save();
     }
 
     boolean voiceNeedsPermission()
@@ -87,6 +104,7 @@ final class PlayerSync
                 permissions.has(player, OxidePermissions.CLASSIC_WALK),
                 permissions.has(player, OxidePermissions.PETS)));
         tracker.voice().setMaySpeak(session, maySpeak(player));
+        tracker.emotes().setUnrestricted(session, permissions.has(player, OxidePermissions.EMOTES_ANY));
         // The filter's rules and the player's standing with it may have changed since the name was given.
         checkPetName(session);
     }
@@ -197,6 +215,8 @@ final class PlayerSync
     void updatePlayerLists()
     {
         Player[] online = server.getOnlinePlayers();
+        // Each player's name is worked out once a round, however many lists they are in.
+        Map<Player, String> listNames = new java.util.IdentityHashMap<>();
         for (HydraSession session : tracker.sessions())
         {
             Player viewer = playerOf(session);
@@ -204,15 +224,19 @@ final class PlayerSync
             List<ChannelProtocol.Listed> listed = new ArrayList<>(online.length);
             for (Player player : online)
                 if (player == viewer || viewer.canSee(player))
-                    listed.add(new ChannelProtocol.Listed(player.getName(), displayName(player)));
+                    listed.add(new ChannelProtocol.Listed(player.getName(), listNames.computeIfAbsent(player, this::listName)));
             tracker.playerLists().set(session, listed);
         }
     }
 
-    /** The name chat shows for `player` where it is not their own, such as a nickname; empty otherwise. */
-    private static String displayName(Player player)
+    /**
+     * The name the player list shows for `player`: their rank's prefix, the name chat shows for them
+     * and their suffix, as {@code player-list.format} lays them out ({@link ListNames}); empty where
+     * that is just their name.
+     */
+    private String listName(Player player)
     {
-        String shown = player.getDisplayName();
-        return shown == null || shown.equals(player.getName()) ? "" : shown;
+        String[] ends = permissions.prefixAndSuffix(player);
+        return ListNames.of(listFormat, player.getName(), player.getDisplayName(), ends[0], ends[1]);
     }
 }
