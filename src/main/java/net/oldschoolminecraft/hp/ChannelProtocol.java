@@ -36,6 +36,11 @@ import java.util.List;
  *                 0x10  S→C  i32 entity, i32 elapsedMillis, string id, text clip
  *   EMOTE_STOP    0x11  C→S  (empty)               the sender's emote ended or was interrupted
  *                 0x11  S→C  i32 entity
+ *   EMOTE_DENIED  0x12  S→C  string id, string message
+ *                                                  the server passed the sender's EMOTE_PLAY of `id`
+ *                                                  on to nobody: its emote policy does not allow
+ *                                                  that clip (EmotePolicy); the client stops it
+ *                                                  and may show the message
  *   PERMISSIONS   0x20  S→C  u16 count, count × string node
  *                                                  this player's permission nodes that start with
  *                                                  "oxide", in PermissionsEx's order; the whole
@@ -114,6 +119,7 @@ public final class ChannelProtocol
     public static final int PING = 0x07;
     public static final int EMOTE_PLAY = 0x10;
     public static final int EMOTE_STOP = 0x11;
+    public static final int EMOTE_DENIED = 0x12;
     public static final int PERMISSIONS = 0x20;
     public static final int VOICE_CONFIG = 0x30;
     public static final int VOICE_STATE = 0x31;
@@ -166,6 +172,8 @@ public final class ChannelProtocol
     public static final int MAX_TOKEN = 64;
     /** Longest emote id, in bytes. */
     public static final int MAX_EMOTE_ID = 64;
+    /** Longest EMOTE_DENIED message, in bytes. */
+    public static final int MAX_DENIED_MESSAGE = 256;
     /** Largest clip JSON, in bytes. Emotecraft exports of long dances can be big. */
     public static final int MAX_CLIP = 256 * 1024;
     /** Longest client name or version, in bytes. */
@@ -224,6 +232,12 @@ public final class ChannelProtocol
     public static byte[] emoteStopped(int entityId)
     {
         return new Wire.Writer(EMOTE_STOP).writeInt(entityId).toFrame();
+    }
+
+    /** The sender's emote `id` was passed on to nobody, and why, in words for its player. */
+    public static byte[] emoteDenied(String id, String message)
+    {
+        return new Wire.Writer(EMOTE_DENIED).writeString(id, MAX_EMOTE_ID).writeString(message, MAX_DENIED_MESSAGE).toFrame();
     }
 
     public static byte[] playerStatus(int entityId, int flags, String petName)

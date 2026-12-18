@@ -44,6 +44,19 @@ public class PluginConfig extends Configuration
         generateConfigOption("voice.require-permission", false);
         // Players muted with /hydranet mute, by name.
         generateConfigOption("voice.muted", new java.util.ArrayList<String>());
+        // How Oxide's tab list names each player: {prefix} and {suffix} are their rank's from
+        // PermissionsEx, {name} the name chat shows for them (a nickname, or their name), and
+        // {username} always their name. & colour codes work here and in prefixes.
+        generateConfigOption("player-list.format", ListNames.DEFAULT_FORMAT);
+        // Which emotes are passed on to other players: "all", or "allowlist" for only the clips
+        // whose fingerprint is listed below (and Oxide's own, with allow-builtin). A clip's
+        // fingerprint is SHA-256 of its JSON; /hydranet emotes recent shows the last ones played,
+        // and /hydranet emotes allow <player> lists the one a player just played. Players with
+        // oxide.emotes.any may play any emote.
+        generateConfigOption("emotes.mode", "all");
+        generateConfigOption("emotes.allow-builtin", true);
+        // Fingerprints, each optionally followed by a space and a label of your own.
+        generateConfigOption("emotes.allowed", new java.util.ArrayList<String>());
     }
 
     /** A true/false option, accepting the quoted words older configs were written with. */

@@ -1,5 +1,5 @@
 name: HydraProtocol
-version: 1.5
+version: 1.6
 author: moderator_man
 description: TCPModem side channel for Hydra clients (Oxide), relaying emotes, pets, proximity voice chat and client status between players and sending each client its oxide permissions
 softdepend: [PermissionsEx, ChatGuard]
@@ -7,4 +7,4 @@ main: net.oldschoolminecraft.hp.HydraProtocolPlugin
 commands:
   hydranet:
     description: Admin command
-    usage: /hydranet <reload|status|mute <player>|unmute <player>>
+    usage: /hydranet <reload|status|mute <player>|unmute <player>|emotes [recent|allow <player|hash> [label]|deny <hash>|mode <all|allowlist>]>

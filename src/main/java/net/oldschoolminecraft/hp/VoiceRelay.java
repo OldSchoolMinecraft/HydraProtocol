@@ -55,8 +55,9 @@ public final class VoiceRelay
     }
 
     /**
-     * Sets voice chat up, and tells every client what it now is. With it off, nothing more is
-     * passed on; a client is sent no VOICE_CONFIG at all while it has always been off.
+     * Sets voice chat up, and tells every client what it now is: one that was told voice chat is on
+     * is told it is off. With it off, nothing more is passed on; a client is sent no VOICE_CONFIG at
+     * all while it has always been off.
      */
     public void setSettings(VoiceSettings settings)
     {
@@ -65,8 +66,8 @@ public final class VoiceRelay
             this.settings = settings;
             for (HydraSession session : tracker.liveSessions())
             {
-                session.voice.toldMaySpeak = null;
-                tellConfig(session);
+                // The range or bitrate may be what changed: told again even if it may still speak.
+                tellConfig(session, true);
                 tracker.statuses().publish(session);
             }
         }
@@ -86,14 +87,23 @@ public final class VoiceRelay
         }
     }
 
-    /** Sends `session` its VOICE_CONFIG if voice chat is on and it says something new. Holds the lock. */
+    /** Sends `session` its VOICE_CONFIG if it says something new. Holds the lock. */
     void tellConfig(HydraSession session)
+    {
+        tellConfig(session, false);
+    }
+
+    /**
+     * Sends `session` its VOICE_CONFIG, if voice chat is on or the client was told it was, and if
+     * the client may now do other than it was told or `always`. Holds the lock.
+     */
+    private void tellConfig(HydraSession session, boolean always)
     {
         VoiceSettings settings = this.settings;
         State voice = session.voice;
         boolean maySpeak = settings.enabled && voice.maySpeak;
         if (!settings.enabled && voice.toldMaySpeak == null) return;
-        if (voice.toldMaySpeak != null && voice.toldMaySpeak == maySpeak) return;
+        if (!always && voice.toldMaySpeak != null && voice.toldMaySpeak == maySpeak) return;
         voice.toldMaySpeak = maySpeak;
         session.send(ChannelProtocol.voiceConfig(settings.enabled, maySpeak, settings.range, settings.maxBitrate));
     }

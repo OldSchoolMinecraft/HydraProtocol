@@ -20,6 +20,20 @@ final class PexPermissions
         return PermissionsEx.getPermissionManager().has(player, permission);
     }
 
+    /** The prefix PermissionsEx gives the player in their world, their group's if not their own; null for none. */
+    static String prefix(Player player)
+    {
+        PermissionUser user = PermissionsEx.getPermissionManager().getUser(player);
+        return user == null ? null : user.getPrefix(player.getWorld().getName());
+    }
+
+    /** The suffix, as {@link #prefix}. */
+    static String suffix(Player player)
+    {
+        PermissionUser user = PermissionsEx.getPermissionManager().getUser(player);
+        return user == null ? null : user.getSuffix(player.getWorld().getName());
+    }
+
     /** The player's nodes in their world, own and inherited, in the order PermissionsEx checks them. */
     static String[] nodes(Player player)
     {
