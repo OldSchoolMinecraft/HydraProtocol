@@ -1,7 +1,5 @@
 package net.oldschoolminecraft.hp;
 
-import net.oldschoolminecraft.tcpmodem.SocketMultiplexer;
-import net.oldschoolminecraft.tcpmodem.VirtualStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -40,36 +38,46 @@ class ChannelTest
         public boolean isOnline() { return online; }
     }
 
-    /** A Hydra client as Oxide behaves: connect, open one stream, say HELLO. */
+    /** A Hydra client as Oxide behaves: connect, say HELLO. */
     static final class Client implements AutoCloseable
     {
-        final SocketMultiplexer mux;
-        final VirtualStream stream;
+        final Socket socket;
         final DataInputStream in;
 
         Client(int port, String token) throws IOException
         {
-            mux = new SocketMultiplexer(new Socket(InetAddress.getLoopbackAddress(), port));
-            stream = mux.createStream();
-            stream.setReadTimeout(5000);
-            in = new DataInputStream(new BufferedInputStream(stream.getInputStream()));
+            socket = new Socket(InetAddress.getLoopbackAddress(), port);
+            socket.setTcpNoDelay(true);
+            socket.setSoTimeout(5000);
+            in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
             send(ClientMessages.hello(token));
         }
 
         void send(byte[] frame) throws IOException
         {
-            stream.getOutputStream().write(frame);
-            stream.getOutputStream().flush();
+            socket.getOutputStream().write(frame);
+            socket.getOutputStream().flush();
         }
 
+        /** The next frame the client is sent; null once the server closed its connection. */
         Wire.Frame next() throws IOException
         {
             return Wire.readFrame(in, ChannelProtocol.MAX_FRAME);
         }
 
+        /** How long {@link #next} waits before it throws a SocketTimeoutException. */
+        void setReadTimeout(int millis) throws IOException
+        {
+            socket.setSoTimeout(millis);
+        }
+
         public void close()
         {
-            mux.close();
+            try
+            {
+                socket.close();
+            } catch (IOException ignored) {
+            }
         }
     }
 
@@ -80,14 +88,14 @@ class ChannelTest
     static final String CLIENT = "Tester";
 
     ConnectionTracker tracker;
-    ConnectionListener listener;
+    NetServer listener;
     final List<Client> clients = new ArrayList<>();
 
     @BeforeEach
     void start() throws IOException
     {
         tracker = new ConnectionTracker(30, TimeUnit.SECONDS);
-        listener = new ConnectionListener("127.0.0.1", 0, tracker);
+        listener = new NetServer("127.0.0.1", 0, tracker);
         listener.start();
     }
 

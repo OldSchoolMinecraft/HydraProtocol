@@ -79,15 +79,35 @@ final class ClientMessages
         return players;
     }
 
-    public static byte[] voiceHello()
-    {
-        return new Wire.Writer(VoiceProtocol.HELLO).writeByte(ChannelProtocol.VOICE_VERSION).toFrame();
-    }
-
-    /** A client's frame. */
+    /** A client's voice frame. */
     public static byte[] voiceFrame(int seq, int flags, byte[] opus)
     {
-        return new Wire.Writer(VoiceProtocol.FRAME).writeShort(seq).writeByte(flags)
+        return new Wire.Writer(ChannelProtocol.VOICE).writeShort(seq).writeByte(flags)
                 .writeBytes(opus).toFrame();
+    }
+
+    /** Whether the server's datagrams reach this client. */
+    public static byte[] datagramPath(boolean reached)
+    {
+        return new Wire.Writer(ChannelProtocol.DATAGRAM_PATH)
+                .writeByte(reached ? ChannelProtocol.PATH_DATAGRAMS : ChannelProtocol.PATH_STREAM).toFrame();
+    }
+
+    /**
+     * A message as a datagram: the session's key, then the frame without its length
+     * ({@link NetServer}).
+     */
+    public static byte[] datagram(long key, byte[] frame)
+    {
+        byte[] datagram = new byte[8 + frame.length - 4];
+        for (int i = 0; i < 8; i++) datagram[i] = (byte) (key >>> (56 - 8 * i));
+        System.arraycopy(frame, 4, datagram, 8, frame.length - 4);
+        return datagram;
+    }
+
+    /** A DATAGRAM_PROBE, to be sent as a {@link #datagram}. */
+    public static byte[] datagramProbe(int id)
+    {
+        return new Wire.Writer(ChannelProtocol.DATAGRAM_PROBE).writeInt(id).toFrame();
     }
 }

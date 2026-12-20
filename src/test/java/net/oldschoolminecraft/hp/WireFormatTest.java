@@ -16,7 +16,7 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * The exact bytes of every message either side of the channel, the voice stream and packet 252 can
+ * The exact bytes of every message either side of the channel, its datagrams and packet 252 can
  * send, and what the server reads back from each, recorded in {@code golden/wire-format.txt}. The
  * Oxide client speaks the same bytes ({@code crates/oxide-client/src/net/hydra}), so none of them
  * may change without it.
@@ -100,11 +100,18 @@ class WireFormatTest
         bytes("voiceState.on", ClientMessages.voiceState(true));
         bytes("voiceState.off", ClientMessages.voiceState(false));
 
-        bytes("voice.hello", ClientMessages.voiceHello());
         bytes("voice.frame", ClientMessages.voiceFrame(300, VoiceProtocol.FRAME_END, new byte[] { 1, 2, 3 }));
         bytes("voice.frame.wraps", ClientMessages.voiceFrame(65536 + 7, 0, new byte[] { (byte) 0xFF }));
         byte[] payload = { 9, 9, 9, 4, 5, 6, 7 };
         bytes("voice.frameOf", VoiceProtocol.frameOf(0x0A0B0C0D, 300, 1, payload, 3, 4));
+        bytes("voice.report", ChannelProtocol.voiceReport(100, 93));
+
+        bytes("datagram.offer", ChannelProtocol.datagramOffer(0x0102030405060708L, 25569));
+        bytes("datagram.path.up", ClientMessages.datagramPath(true));
+        bytes("datagram.path.down", ClientMessages.datagramPath(false));
+        // As datagrams: the key, then the message without a length.
+        bytes("datagram.probe", ClientMessages.datagram(0x0102030405060708L, ClientMessages.datagramProbe(7)));
+        bytes("datagram.voice", ClientMessages.datagram(-2L, ClientMessages.voiceFrame(300, VoiceProtocol.FRAME_END, new byte[] { 1, 2, 3 })));
 
         ByteArrayOutputStream packet = new ByteArrayOutputStream();
         Packet252EstablishConnection establish = new Packet252EstablishConnection("play.example.org", 25569,
@@ -145,7 +152,7 @@ class WireFormatTest
         line("read.emotePlay", Wire.readString(emote, ChannelProtocol.MAX_EMOTE_ID) + "|"
                 + Wire.readText(emote, ChannelProtocol.MAX_CLIP));
         VoiceProtocol.Voice voice = VoiceProtocol.readFrame(Wire.readFrame(
-                new ByteArrayInputStream(ClientMessages.voiceFrame(70000, 1, new byte[] { 7, 8 })), VoiceProtocol.MAX_FRAME));
+                new ByteArrayInputStream(ClientMessages.voiceFrame(70000, 1, new byte[] { 7, 8 })), ChannelProtocol.MAX_FRAME));
         line("read.voice", voice.seq + "|" + voice.flags + "|" + voice.opusLength() + "|" + Golden.hex(voice.payload));
 
         Golden.check("wire-read.txt", out.toString());

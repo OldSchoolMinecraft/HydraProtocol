@@ -1,7 +1,5 @@
 package net.oldschoolminecraft.hp;
 
-import java.io.DataInputStream;
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Iterator;
@@ -25,8 +23,11 @@ import java.util.function.Consumer;
  * <li>{@link VoiceRelay}: voice chat.</li>
  * </ul>
  *
- * <b>Threads.</b> Each channel's frames are handled on its own connection thread, each voice stream
- * on its own, and the plugin calls in from the server thread and the scheduler's. One lock,
+ * What clients say reaches the relays through {@link Channels}: each message type is registered
+ * here with how it must travel and the relay it is for ({@link #registerChannels}).
+ *
+ * <b>Threads.</b> Every client's messages are handled on the one network thread ({@link NetServer}),
+ * and the plugin calls in from the server thread and the scheduler's. One lock,
  * {@link #lock}, guards everything the relays keep of each player (each relay's {@code State}, which
  * only that relay can reach) and of the server: a relay takes it to read or change any of it, and
  * holds it while it sends, so that changes reach each client in the order they were decided.
@@ -41,9 +42,10 @@ public final class ConnectionTracker
 
     /** The open channels, by their player's name in lower case. */
     private final Map<String, HydraSession> sessions = new ConcurrentHashMap<>();
-    /** Told of each channel once it is welcomed; runs on that channel's thread. */
+    /** Told of each channel once it is welcomed; runs on the network thread. */
     private volatile Consumer<HydraSession> attachListener;
 
+    private final Channels channels = new Channels();
     private final TokenIssuer tokens;
     private final Visibility visibility = new Visibility(this);
     private final StatusRelay statuses = new StatusRelay(this);
@@ -52,9 +54,40 @@ public final class ConnectionTracker
     private final PlayerListRelay playerLists = new PlayerListRelay(this);
     private final VoiceRelay voice = new VoiceRelay(this);
 
+    /** The most bytes of a message that holds a few numbers and short strings; a later client's may have grown. */
+    private static final int SMALL_MESSAGE = 1024;
+
     public ConnectionTracker(long tokenLifetime, TimeUnit unit)
     {
         tokens = new TokenIssuer(tokenLifetime, unit);
+        registerChannels();
+    }
+
+    /**
+     * What clients may say, how each message travels, the most bytes it may have, and the relay it
+     * goes to. A malformed message throws there, which ends a channel it came reliably on.
+     */
+    private void registerChannels()
+    {
+        Channels.Delivery reliable = Channels.Delivery.RELIABLE;
+        channels.register(ChannelProtocol.EMOTE_PLAY, reliable, ChannelProtocol.MAX_FRAME - 1,
+                (session, message) -> emotes.onPlay(session, message.body()));
+        channels.register(ChannelProtocol.EMOTE_STOP, reliable, SMALL_MESSAGE, (session, message) -> emotes.stop(session));
+        channels.register(ChannelProtocol.CLIENT_STATUS, reliable, SMALL_MESSAGE,
+                (session, message) -> statuses.onClientStatus(session, message.body()));
+        channels.register(ChannelProtocol.PET_STATE, reliable, SMALL_MESSAGE,
+                (session, message) -> pets.onState(session, message.body()));
+        channels.register(ChannelProtocol.VOICE_STATE, reliable, SMALL_MESSAGE,
+                (session, message) -> voice.onState(session, message.body()));
+        channels.register(ChannelProtocol.PING, reliable, SMALL_MESSAGE,
+                (session, message) -> playerLists.onPong(session, message.body().readInt()));
+        channels.register(ChannelProtocol.VOICE, Channels.Delivery.REALTIME, VoiceProtocol.MAX_PAYLOAD, voice::onVoice);
+    }
+
+    /** The channels clients may speak on; a feature of its own registers its messages here. */
+    public Channels channels()
+    {
+        return channels;
     }
 
     public TokenIssuer tokens()
@@ -109,7 +142,6 @@ public final class ConnectionTracker
      */
     public void attach(HydraSession session)
     {
-        session.start();
         HydraSession previous = sessions.put(key(session.getPlayer().getName()), session);
         if (previous != null && previous != session)
         {
@@ -202,43 +234,5 @@ public final class ConnectionTracker
     {
         HydraSession session = session(playerName);
         return session != null && !session.isClosed();
-    }
-
-    /** One frame from `session`'s client. Throws for a malformed frame, which ends the channel. */
-    public void handle(HydraSession session, Wire.Frame frame) throws IOException
-    {
-        DataInputStream body = frame.body();
-        switch (frame.type)
-        {
-            case ChannelProtocol.EMOTE_PLAY:
-                emotes.onPlay(session, body);
-                break;
-            case ChannelProtocol.EMOTE_STOP:
-                emotes.stop(session);
-                break;
-            case ChannelProtocol.CLIENT_STATUS:
-                statuses.onClientStatus(session, body);
-                break;
-            case ChannelProtocol.PET_STATE:
-                pets.onState(session, body);
-                break;
-            case ChannelProtocol.VOICE_STATE:
-                voice.onState(session, body);
-                break;
-            case ChannelProtocol.PING:
-                playerLists.onPong(session, body.readInt());
-                break;
-            case ChannelProtocol.HELLO:
-                throw new IOException("second HELLO");
-            default:
-                // A later client's message this server does not know: skipped.
-                break;
-        }
-    }
-
-    /** One frame of `session`'s player's voice, from its voice stream ({@link VoiceRelay#relay}). */
-    public void relayVoice(HydraSession session, VoiceProtocol.Voice frame)
-    {
-        voice.relay(session, frame);
     }
 }

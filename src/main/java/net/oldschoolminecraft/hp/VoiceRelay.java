@@ -11,9 +11,9 @@ import java.util.List;
  * Voice chat: what each client is told of it (VOICE_CONFIG), whether it has it on (VOICE_STATE), and
  * passing each player's voice to the ones who hear them ({@link VoiceProtocol}).
  *
- * Voices are relayed on each speaker's voice stream thread without the tracker's lock, so a voice
- * never waits behind anything else: what that path reads is volatile, and a speaker's rate limit is
- * their voice thread's alone.
+ * Voices are relayed on the network thread without the tracker's lock, so a voice never waits
+ * behind anything else: what that path reads is volatile, and a speaker's rate limit and the count
+ * of their frames are that thread's alone.
  */
 public final class VoiceRelay
 {
@@ -22,6 +22,7 @@ public final class VoiceRelay
      * is room for a burst after its connection stalled.
      */
     static final int MAX_FRAMES_PER_SECOND = 75;
+    private static final long REPORT_NANOS = java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(VoiceProtocol.REPORT_MILLIS);
 
     /** One player's voice chat. */
     static final class State
@@ -36,8 +37,16 @@ public final class VoiceRelay
         private volatile long lastSpokeNanos;
         /** What this client's VOICE_CONFIG last said it may do; null before the first. Guarded by the tracker's lock. */
         private Boolean toldMaySpeak;
-        /** This player's voice frames. The voice stream thread's alone. */
+        /** This player's voice frames. The network thread's alone, as what follows is. */
         private final RateLimit rate = new RateLimit(MAX_FRAMES_PER_SECOND);
+        /** When the frames being counted for the next VOICE_REPORT began; 0 while none are. */
+        private long countedSinceNanos;
+        /** The first of them. */
+        private int firstSeq;
+        /** How far past the first the furthest of them is. */
+        private int furthest;
+        /** How many of them came. */
+        private int counted;
     }
 
     private final ConnectionTracker tracker;
@@ -169,26 +178,52 @@ public final class VoiceRelay
     }
 
     /**
-     * One frame of `session`'s player's voice, from its voice stream: passed on, at once and as it
-     * came, to the ones who hear them and have voice chat on, if the server has voice chat, the
-     * player may speak and has it on themselves. More than {@link #MAX_FRAMES_PER_SECOND} a second
-     * are dropped. Runs on the speaker's voice stream thread and never blocks.
+     * A client's VOICE, one frame of `session`'s player's voice: passed on, at once and as it came,
+     * to the ones who hear them and have voice chat on, if the server has voice chat, the player
+     * may speak and has it on themselves. More than {@link #MAX_FRAMES_PER_SECOND} a second are
+     * dropped. Runs on the network thread and never blocks.
      */
-    void relay(HydraSession session, VoiceProtocol.Voice frame)
+    void onVoice(HydraSession session, Wire.Frame message) throws IOException
     {
+        VoiceProtocol.Voice frame = VoiceProtocol.readFrame(message);
         State voice = session.voice;
         if (!settings.enabled || !voice.maySpeak || !voice.listening || session.isClosed()) return;
         long now = System.nanoTime();
         if (!voice.rate.allow(now)) return;
         voice.lastSpokeNanos = now;
+        count(session, voice, frame.seq, now);
         byte[] out = null;
         for (HydraSession listener : voice.listeners)
         {
-            if (listener == session || !listener.voice.listening || listener.isClosed() || !listener.hasVoice()) continue;
+            if (listener == session || !listener.voice.listening || listener.isClosed()) continue;
             if (out == null)
                 out = VoiceProtocol.frameOf(session.getPlayer().getEntityId(), frame.seq, frame.flags,
                         frame.payload, VoiceProtocol.OPUS_OFFSET, frame.opusLength());
-            listener.sendVoice(out);
+            listener.sendRealtime(out);
         }
+    }
+
+    /**
+     * Counts a frame of `session`'s player's voice, and every {@link VoiceProtocol#REPORT_MILLIS}
+     * of their speaking tells the client how many of its frames were lost on the way, if any were:
+     * the gaps in `seq` say how many it sent.
+     */
+    private static void count(HydraSession session, State voice, int seq, long now)
+    {
+        if (voice.countedSinceNanos == 0)
+        {
+            voice.countedSinceNanos = now;
+            voice.firstSeq = seq;
+            voice.furthest = 0;
+            voice.counted = 0;
+        }
+        voice.counted++;
+        int ahead = (seq - voice.firstSeq) & 0xFFFF;
+        // More than half way round is a frame from before the first, come late.
+        if (ahead < 0x8000 && ahead > voice.furthest) voice.furthest = ahead;
+        if (now - voice.countedSinceNanos < REPORT_NANOS) return;
+        voice.countedSinceNanos = 0;
+        int expected = voice.furthest + 1;
+        if (voice.counted < expected) session.send(ChannelProtocol.voiceReport(expected, voice.counted));
     }
 }

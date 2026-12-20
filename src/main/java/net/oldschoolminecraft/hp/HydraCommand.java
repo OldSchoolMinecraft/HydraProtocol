@@ -159,6 +159,7 @@ final class HydraCommand
         ConnectionTracker tracker = plugin.getTracker();
         sender.sendMessage(ChatColor.GRAY + "Channel: " + (plugin.isChannelAvailable()
                 ? ChatColor.GREEN + "listening on " + plugin.getListenerAddress()
+                        + (plugin.getDatagramPort() == 0 ? " (TCP only)" : " (TCP, and UDP port " + plugin.getDatagramPort() + ")")
                 : ChatColor.RED + "disabled")
                 + ChatColor.GRAY + ", " + tracker.sessionCount() + " client(s) connected");
         VoiceSettings voice = tracker.voice().settings();
@@ -183,8 +184,9 @@ final class HydraCommand
         String state = !voice.isListening(session) ? "voice off"
                 : !voice.maySpeak(session) ? "voice on, muted"
                 : System.nanoTime() - voice.lastSpokeNanos(session) < TimeUnit.SECONDS.toNanos(1) ? "speaking" : "voice on";
-        long dropped = session.voiceFramesDropped();
-        return line + " (" + state + (dropped > 0 ? ", " + dropped + " voice frames dropped" : "") + ")";
+        long dropped = session.realtimeFramesDropped();
+        return line + " (" + state + (voice.isListening(session) ? session.usesDatagrams() ? ", over UDP" : ", over TCP" : "")
+                + (dropped > 0 ? ", " + dropped + " voice frames dropped" : "") + ")";
     }
 
     private void mute(CommandSender sender, String name, boolean mute)

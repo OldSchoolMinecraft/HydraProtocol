@@ -41,7 +41,7 @@ public final class PetRelay
     }
 
     private final ConnectionTracker tracker;
-    /** Told when a channel's pet name is to be checked; runs on that channel's thread. */
+    /** Told when a channel's pet name is to be checked; runs on the network thread. */
     private volatile Consumer<HydraSession> nameChecker;
 
     PetRelay(ConnectionTracker tracker)

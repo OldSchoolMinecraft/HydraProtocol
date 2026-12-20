@@ -6,12 +6,21 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The Hydra channel protocol (version 1), spoken over one TCPModem stream that the client opens
- * right after the TCPModem handshake, in the frames {@link Wire} describes, of at most
- * {@link #MAX_FRAME} bytes. Frames of unknown types are skipped, so later versions can add messages.
+ * The Hydra channel protocol (version 2): the messages a client and the server say to each other
+ * beside the game's own connection. Every message is a {@code u8 type} and a payload. Each type is
+ * a channel ({@link Channels}), and how a message travels follows from how its channel is
+ * registered, never from what it says: most go over the TCP connection the client opens after
+ * Packet252EstablishConnection, in the frames {@link Wire} describes, of at most {@link #MAX_FRAME}
+ * bytes; VOICE goes as UDP datagrams where they reach the client ({@link NetServer}). Messages of
+ * unknown types are skipped, so later versions can add them.
+ *
+ * Version 1 said the same messages over a TCPModem connection, with voice on a second stream of
+ * it. A client of that version is offered version 2 in Packet252EstablishConnection and opens no
+ * channel; it plays on without one.
  *
  * <pre>
- *   HELLO         0x01  C→S  string token          the token from Packet252EstablishConnection
+ *   HELLO         0x01  C→S  string token          the token from Packet252EstablishConnection;
+ *                                                  the first message of the connection
  *   WELCOME       0x02  S→C  (empty)               the token was accepted
  *   CLIENT_STATUS 0x03  C→S  string client, string version, i32 flags, string petName
  *                                                  what the client is and how it is set up; sent
@@ -32,6 +41,16 @@ import java.util.List;
  *                                                  sent once welcomed and whenever it changes
  *   PING          0x07  S→C  i32 id                answered at once with the same, for the
  *                 0x07  C→S  i32 id                player's latency; sent every few seconds
+ *   DATAGRAM_OFFER 0x08 S→C  u64 key, u16 port     realtime messages may travel as UDP datagrams
+ *                                                  to this port of the server, each starting with
+ *                                                  this key; sent once welcomed, if the server
+ *                                                  has a UDP port
+ *   DATAGRAM_PATH 0x09  C→S  u8 path               1: the server's datagrams reach this client,
+ *                                                  which is sent its realtime messages as
+ *                                                  datagrams from now on; 0: they stopped
+ *                                                  reaching it, and it is sent them over TCP
+ *   DATAGRAM_PROBE 0x0A C→S  u32 id                only ever a datagram: sent back as it came, so
+ *                  0x0A S→C  u32 id                the client knows datagrams pass both ways
  *   EMOTE_PLAY    0x10  C→S  string id, text clip  the sender started an emote (clip is its JSON)
  *                 0x10  S→C  i32 entity, i32 elapsedMillis, string id, text clip
  *   EMOTE_STOP    0x11  C→S  (empty)               the sender's emote ended or was interrupted
@@ -52,9 +71,19 @@ import java.util.List;
  *                                                  use; sent once welcomed and whenever it changes
  *   VOICE_STATE   0x31  C→S  u8 flags              whether the player has voice chat on and so is
  *                                                  sent the others' voices; sent as it changes
+ *   VOICE         0x32  C→S  u16 seq, u8 flags, opus
+ *                                                  one 20 ms frame of the player's voice; realtime
+ *                 0x32  S→C  i32 entity, u16 seq, u8 flags, opus
+ *                                                  another player's frame, as their client sent it
+ *   VOICE_REPORT  0x33  S→C  u16 expected, u16 received
+ *                                                  how many of this client's last VOICE frames
+ *                                                  arrived, of how many it sent; only when some
+ *                                                  were lost
  * </pre>
  *
- * Voice itself does not travel on this stream: see {@link VoiceProtocol}.
+ * HELLO, WELCOME and the three DATAGRAM messages are the transport's own
+ * ({@link #isTransportMessage}): {@link NetServer} speaks them, and no channel can be registered
+ * under their types. For the voice messages see {@link VoiceProtocol}.
  *
  * Status flags: bit 0 ({@link #FLAG_CLASSIC_WALK}) is set when the player turned the classic
  * walking animation on. Other clients are told, and draw that player with it, only while the
@@ -108,7 +137,7 @@ import java.util.List;
  */
 public final class ChannelProtocol
 {
-    public static final int VERSION = 1;
+    public static final int VERSION = 2;
 
     public static final int HELLO = 0x01;
     public static final int WELCOME = 0x02;
@@ -117,12 +146,24 @@ public final class ChannelProtocol
     public static final int PET_STATE = 0x05;
     public static final int PLAYER_LIST = 0x06;
     public static final int PING = 0x07;
+    public static final int DATAGRAM_OFFER = 0x08;
+    public static final int DATAGRAM_PATH = 0x09;
+    public static final int DATAGRAM_PROBE = 0x0A;
     public static final int EMOTE_PLAY = 0x10;
     public static final int EMOTE_STOP = 0x11;
     public static final int EMOTE_DENIED = 0x12;
     public static final int PERMISSIONS = 0x20;
     public static final int VOICE_CONFIG = 0x30;
     public static final int VOICE_STATE = 0x31;
+    public static final int VOICE = 0x32;
+    public static final int VOICE_REPORT = 0x33;
+
+    /** DATAGRAM_PATH's path: the client is sent realtime messages as datagrams. */
+    public static final int PATH_DATAGRAMS = 1;
+    /** DATAGRAM_PATH's path: the client is sent realtime messages over its TCP connection. */
+    public static final int PATH_STREAM = 0;
+    /** The bytes of a DATAGRAM_PROBE after its type: its id. */
+    public static final int PROBE_BYTES = 4;
 
     /** The player walks with the classic animation. */
     public static final int FLAG_CLASSIC_WALK = 1;
@@ -201,7 +242,7 @@ public final class ChannelProtocol
     /** The largest frame accepted before the HELLO is checked. */
     public static final int MAX_HELLO_FRAME = MAX_TOKEN + 16;
 
-    /** The version of the voice messages this server speaks, in VOICE_CONFIG and VOICE_HELLO. */
+    /** The version of the voice messages this server speaks, in VOICE_CONFIG. */
     public static final int VOICE_VERSION = 1;
     /** VOICE_CONFIG's flags: the server relays voices. */
     public static final int VOICE_AVAILABLE = 1;
@@ -214,9 +255,27 @@ public final class ChannelProtocol
     {
     }
 
+    /** Whether messages of `type` are the transport's own, which no channel can be registered for. */
+    public static boolean isTransportMessage(int type)
+    {
+        return type == HELLO || type == WELCOME || type == DATAGRAM_OFFER || type == DATAGRAM_PATH || type == DATAGRAM_PROBE;
+    }
+
     public static byte[] welcome()
     {
         return new Wire.Writer(WELCOME).toFrame();
+    }
+
+    /** The server's UDP port and the key this client's datagrams start with. */
+    public static byte[] datagramOffer(long key, int port)
+    {
+        return new Wire.Writer(DATAGRAM_OFFER).writeInt((int) (key >>> 32)).writeInt((int) key).writeShort(port).toFrame();
+    }
+
+    /** How many of a client's last voice frames arrived, of how many it sent. */
+    public static byte[] voiceReport(int expected, int received)
+    {
+        return new Wire.Writer(VOICE_REPORT).writeShort(Math.min(expected, 0xFFFF)).writeShort(Math.min(received, 0xFFFF)).toFrame();
     }
 
     public static byte[] emotePlayed(int entityId, int elapsedMillis, String id, String clip)

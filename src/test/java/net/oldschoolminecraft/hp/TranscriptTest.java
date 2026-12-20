@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
- * One scripted session of three players, run through the real listener, the tracker and each
+ * One scripted session of three players, run through the real network thread, the tracker and each
  * player's channel, with every frame each client is sent written down in the order it came, step by
  * step, and compared with {@code golden/transcript.txt}. It goes down every path the tracker has
  * (joining, statuses, permissions, who sees whom, pets and their names, emotes, the player list,
@@ -33,7 +33,7 @@ class TranscriptTest
     private static final long CLOSE_SETTLE_MILLIS = 2500;
 
     private ConnectionTracker tracker;
-    private ConnectionListener listener;
+    private NetServer listener;
     private final Map<String, ChannelTest.Client> clients = new LinkedHashMap<>();
     private final List<String> callbacks = Collections.synchronizedList(new ArrayList<>());
     private final StringBuilder transcript = new StringBuilder();
@@ -46,7 +46,7 @@ class TranscriptTest
         tracker.visibility().setSeenByDefault(false);
         tracker.setAttachListener(session -> callbacks.add("attached " + session.getPlayer().getName()));
         tracker.pets().setNameChecker(session -> callbacks.add("pet name to check for " + session.getPlayer().getName()));
-        listener = new ConnectionListener("127.0.0.1", 0, tracker);
+        listener = new NetServer("127.0.0.1", 0, tracker);
         listener.start();
     }
 
@@ -76,7 +76,7 @@ class TranscriptTest
     private void connect(String as, ChannelTest.FakePlayer player) throws Exception
     {
         ChannelTest.Client client = new ChannelTest.Client(listener.getLocalPort(), tracker.tokens().issue(player));
-        client.stream.setReadTimeout(40);
+        client.setReadTimeout(40);
         clients.put(as, client);
         long deadline = System.currentTimeMillis() + 5000;
         while (!tracker.isConnected(player.getName()) || !session(player.getName()).getPlayer().equals(player))

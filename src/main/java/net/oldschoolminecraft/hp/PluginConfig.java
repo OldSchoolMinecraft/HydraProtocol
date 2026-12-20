@@ -27,6 +27,9 @@ public class PluginConfig extends Configuration
         // The host and port clients are told to connect to (a public address or hostname).
         generateConfigOption("settings.host", UNSET_HOST);
         generateConfigOption("settings.port", 25569);
+        // The UDP port voices travel by where a client can be reached by it (it falls back to the
+        // TCP port where not); the same number as the port unless set otherwise, and 0 for none.
+        generateConfigOption("settings.udp-port", getIntOption("settings.port", 25569));
         // The local address the channel listens on; 0.0.0.0 for every interface.
         generateConfigOption("settings.bind-address", "0.0.0.0");
         generateConfigOption("settings.version", ChannelProtocol.VERSION);

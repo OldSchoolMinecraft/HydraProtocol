@@ -1,14 +1,17 @@
 package net.oldschoolminecraft.hp;
 
-import net.oldschoolminecraft.tcpmodem.VirtualStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.io.BufferedInputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.SocketTimeoutException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -17,16 +20,28 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Voice chat: its config, the voice stream, and who is passed whose voice. */
+/**
+ * Voice chat: its config, and who is passed whose voice. Here every voice travels over the clients'
+ * TCP connections, as it does for a client that datagrams do not reach; {@link VoiceOverUdpTest}
+ * runs the same tests with the voices as datagrams.
+ */
 class VoiceTest
 {
-    /** An Oxide client with its voice stream open, as the Rust client opens it. */
+    /** How long a client waits for a voice before it takes it that none comes. */
+    static final int QUIET_MILLIS = 300;
+
+    /** An Oxide client with voice chat on, as the Rust client speaks. */
     static final class Talker implements AutoCloseable
     {
         final ChannelTest.FakePlayer player;
         final ChannelTest.Client channel;
-        VirtualStream voice;
-        DataInputStream voiceIn;
+        /** What came over the connection and was not yet asked for: voices, and everything else. */
+        private final ArrayDeque<Wire.Frame> voices = new ArrayDeque<>();
+        private final ArrayDeque<Wire.Frame> others = new ArrayDeque<>();
+        /** The client's datagram socket, the server's UDP port and its key there; null while voices go over TCP. */
+        DatagramSocket udp;
+        InetSocketAddress server;
+        long key;
 
         Talker(ChannelTest.FakePlayer player, ChannelTest.Client channel)
         {
@@ -34,52 +49,123 @@ class VoiceTest
             this.channel = channel;
         }
 
-        void openVoice() throws IOException
+        /** Reads one frame from the connection and keeps it; false if none came in `millis`. */
+        private boolean pump(int millis) throws IOException
         {
-            voice = channel.mux.createStream();
-            voice.setReadTimeout(300);
-            voiceIn = new DataInputStream(new BufferedInputStream(voice.getInputStream()));
-            sendVoiceFrame(ClientMessages.voiceHello());
+            channel.setReadTimeout(millis);
+            Wire.Frame frame;
+            try
+            {
+                frame = channel.next();
+            } catch (SocketTimeoutException e) {
+                return false;
+            }
+            if (frame == null) throw new IOException("the channel ended");
+            (frame.type == ChannelProtocol.VOICE ? voices : others).add(frame);
+            return true;
         }
 
-        void sendVoiceFrame(byte[] frame) throws IOException
+        /** The next frame that is not a voice; a SocketTimeoutException if none comes in `millis`. */
+        Wire.Frame next(int millis) throws IOException
         {
-            voice.getOutputStream().write(frame);
-            voice.getOutputStream().flush();
+            while (others.isEmpty())
+                if (!pump(millis)) throw new SocketTimeoutException("no frame in " + millis + " ms");
+            return others.poll();
         }
 
+        Wire.Frame next() throws IOException
+        {
+            return next(5000);
+        }
+
+        void send(byte[] frame) throws IOException
+        {
+            channel.send(frame);
+        }
+
+        /** Takes the server's DATAGRAM_OFFER, proves the path with a probe and says so. */
+        void openDatagrams(Wire.Frame offer) throws IOException
+        {
+            assertEquals(ChannelProtocol.DATAGRAM_OFFER, offer.type);
+            DataInputStream body = offer.body();
+            key = body.readLong();
+            server = new InetSocketAddress(InetAddress.getLoopbackAddress(), body.readUnsignedShort());
+            udp = new DatagramSocket(0, InetAddress.getLoopbackAddress());
+            udp.setSoTimeout(5000);
+            byte[] probe = ClientMessages.datagram(key, ClientMessages.datagramProbe(77));
+            sendDatagram(probe);
+            assertArrayEquals(probe, receiveDatagram(), "a probe comes back as it was sent");
+            udp.setSoTimeout(QUIET_MILLIS);
+            send(ClientMessages.datagramPath(true));
+        }
+
+        void sendDatagram(byte[] datagram) throws IOException
+        {
+            udp.send(new DatagramPacket(datagram, datagram.length, server));
+        }
+
+        byte[] receiveDatagram() throws IOException
+        {
+            DatagramPacket packet = new DatagramPacket(new byte[2048], 2048);
+            udp.receive(packet);
+            return Arrays.copyOf(packet.getData(), packet.getLength());
+        }
+
+        /** Says a frame of voice the way this client's voices travel. */
         void speak(int seq, byte... opus) throws IOException
         {
-            sendVoiceFrame(ClientMessages.voiceFrame(seq, 0, opus));
+            byte[] frame = ClientMessages.voiceFrame(seq, 0, opus);
+            if (udp != null) sendDatagram(ClientMessages.datagram(key, frame));
+            else send(frame);
         }
 
         /** The next voice frame this client is sent, or null if none comes in a moment. */
         Wire.Frame heard() throws IOException
         {
+            if (udp == null)
+            {
+                while (voices.isEmpty())
+                    if (!pump(QUIET_MILLIS)) return null;
+                return voices.poll();
+            }
+            byte[] datagram;
             try
             {
-                return Wire.readFrame(voiceIn, VoiceProtocol.MAX_FRAME);
+                datagram = receiveDatagram();
             } catch (SocketTimeoutException e) {
                 return null;
             }
+            DataInputStream in = new DataInputStream(new java.io.ByteArrayInputStream(datagram));
+            assertEquals(key, in.readLong(), "a datagram for this client starts with its key");
+            int type = in.readUnsignedByte();
+            byte[] payload = new byte[in.available()];
+            in.readFully(payload);
+            return new Wire.Frame(type, payload);
         }
 
         public void close()
         {
+            if (udp != null) udp.close();
             channel.close();
         }
     }
 
     ConnectionTracker tracker;
-    ConnectionListener listener;
+    NetServer listener;
     final List<Talker> talkers = new ArrayList<>();
+
+    /** Whether the server has a UDP port and the clients' voices go by it. */
+    boolean datagrams()
+    {
+        return false;
+    }
 
     @BeforeEach
     void start() throws IOException
     {
         tracker = new ConnectionTracker(30, TimeUnit.SECONDS);
         tracker.voice().setSettings(new VoiceSettings(true, 48, 24000));
-        listener = new ConnectionListener("127.0.0.1", 0, tracker);
+        listener = new NetServer("127.0.0.1", 0, datagrams() ? 0 : NetServer.NO_DATAGRAMS, tracker);
         listener.start();
     }
 
@@ -118,9 +204,10 @@ class VoiceTest
         ChannelTest.Client client = new ChannelTest.Client(listener.getLocalPort(), tracker.tokens().issue(player));
         Talker talker = new Talker(player, client);
         talkers.add(talker);
-        assertEquals(ChannelProtocol.WELCOME, client.next().type);
+        assertEquals(ChannelProtocol.WELCOME, talker.next().type);
         // Nobody may speak before the plugin says so.
-        assertVoiceConfig(client.next(), false, 48, 24000);
+        assertVoiceConfig(talker.next(), false, 48, 24000);
+        if (datagrams()) talker.openDatagrams(talker.next());
         long deadline = System.currentTimeMillis() + 5000;
         while (!tracker.isConnected(name))
         {
@@ -128,13 +215,12 @@ class VoiceTest
             Thread.sleep(10);
         }
         tracker.voice().setMaySpeak(session(name), true);
-        assertVoiceConfig(client.next(), true, 48, 24000);
-        client.send(ClientMessages.voiceState(true));
-        talker.openVoice();
+        assertVoiceConfig(talker.next(), true, 48, 24000);
+        talker.send(ClientMessages.voiceState(true));
         deadline = System.currentTimeMillis() + 5000;
-        while (!tracker.voice().isListening(session(name)) || !session(name).hasVoice())
+        while (!tracker.voice().isListening(session(name)) || session(name).usesDatagrams() != datagrams())
         {
-            assertTrue(System.currentTimeMillis() < deadline, name + " never opened voice");
+            assertTrue(System.currentTimeMillis() < deadline, name + " never turned voice chat on");
             Thread.sleep(10);
         }
         return talker;
@@ -143,7 +229,7 @@ class VoiceTest
     static void assertHeard(Wire.Frame frame, int entityId, int seq, byte... opus) throws IOException
     {
         assertNotNull(frame, "a voice frame");
-        assertEquals(VoiceProtocol.FRAME, frame.type);
+        assertEquals(ChannelProtocol.VOICE, frame.type);
         DataInputStream body = frame.body();
         assertEquals(entityId, body.readInt());
         assertEquals(seq, body.readUnsignedShort());
@@ -157,14 +243,14 @@ class VoiceTest
     void framesRoundTrip() throws IOException
     {
         byte[] client = ClientMessages.voiceFrame(65535, VoiceProtocol.FRAME_END, new byte[] { 1, 2, 3 });
-        Wire.Frame frame = Wire.readFrame(new java.io.ByteArrayInputStream(client), VoiceProtocol.MAX_FRAME);
+        Wire.Frame frame = Wire.readFrame(new java.io.ByteArrayInputStream(client), ChannelProtocol.MAX_FRAME);
         VoiceProtocol.Voice voice = VoiceProtocol.readFrame(frame);
         assertEquals(65535, voice.seq);
         assertEquals(VoiceProtocol.FRAME_END, voice.flags);
         assertEquals(3, voice.opusLength());
 
         byte[] relayed = VoiceProtocol.frameOf(-7, voice.seq, voice.flags, voice.payload, VoiceProtocol.OPUS_OFFSET, voice.opusLength());
-        DataInputStream body = Wire.readFrame(new java.io.ByteArrayInputStream(relayed), VoiceProtocol.MAX_FRAME).body();
+        DataInputStream body = Wire.readFrame(new java.io.ByteArrayInputStream(relayed), ChannelProtocol.MAX_FRAME).body();
         assertEquals(-7, body.readInt());
         assertEquals(65535, body.readUnsignedShort());
         assertEquals(VoiceProtocol.FRAME_END, body.readUnsignedByte());
@@ -172,11 +258,11 @@ class VoiceTest
 
         // A frame with no packet, or too big a packet, is the client's mistake.
         assertThrows(IOException.class, () -> VoiceProtocol.readFrame(Wire.readFrame(
-                new java.io.ByteArrayInputStream(new Wire.Writer(VoiceProtocol.FRAME).writeShort(1)
-                        .writeBytes(new byte[] { 0 }).toFrame()), VoiceProtocol.MAX_FRAME)));
+                new java.io.ByteArrayInputStream(new Wire.Writer(ChannelProtocol.VOICE).writeShort(1)
+                        .writeBytes(new byte[] { 0 }).toFrame()), ChannelProtocol.MAX_FRAME)));
         assertThrows(IOException.class, () -> VoiceProtocol.readFrame(Wire.readFrame(
                 new java.io.ByteArrayInputStream(ClientMessages.voiceFrame(1, 0, new byte[VoiceProtocol.MAX_OPUS + 1])),
-                VoiceProtocol.MAX_FRAME + 1)));
+                ChannelProtocol.MAX_FRAME)));
     }
 
     @Test
@@ -206,7 +292,7 @@ class VoiceTest
         tracker.voice().setListeners(session("Alice"), Collections.singletonList(session("Bob")));
         tracker.voice().setListeners(session("Bob"), Collections.singletonList(session("Alice")));
 
-        bob.channel.send(ClientMessages.voiceState(false));
+        bob.send(ClientMessages.voiceState(false));
         awaitListening("Bob", false);
         alice.speak(1, (byte) 1);
         assertNull(bob.heard(), "Bob turned voice chat off");
@@ -214,7 +300,7 @@ class VoiceTest
         bob.speak(1, (byte) 2);
         assertNull(alice.heard());
 
-        bob.channel.send(ClientMessages.voiceState(true));
+        bob.send(ClientMessages.voiceState(true));
         awaitListening("Bob", true);
         alice.speak(2, (byte) 3);
         assertHeard(bob.heard(), 1, 2, (byte) 3);
@@ -242,7 +328,7 @@ class VoiceTest
         Wire.Frame told;
         do
         {
-            told = alice.channel.next();
+            told = alice.next();
         } while (told.type != ChannelProtocol.VOICE_CONFIG);
         assertVoiceConfig(told, false, 48, 24000);
         alice.speak(1, (byte) 1);
@@ -271,21 +357,21 @@ class VoiceTest
     {
         Talker alice = join("Alice", 1);
         Talker bob = join("Bob", 2);
-        alice.channel.send(ClientMessages.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1", 0));
+        alice.send(ClientMessages.clientStatus(ChannelProtocol.OXIDE_CLIENT, "1", 0));
         // Bob is told Alice plays on Oxide with voice chat on.
         Wire.Frame status;
         do
         {
-            status = bob.channel.next();
+            status = bob.next();
         } while (status.type != ChannelProtocol.PLAYER_STATUS);
         DataInputStream body = status.body();
         assertEquals(1, body.readInt());
         assertEquals(ChannelProtocol.FLAG_OXIDE | ChannelProtocol.FLAG_VOICE, body.readInt());
 
-        alice.channel.send(ClientMessages.voiceState(false));
+        alice.send(ClientMessages.voiceState(false));
         do
         {
-            status = bob.channel.next();
+            status = bob.next();
         } while (status.type != ChannelProtocol.PLAYER_STATUS);
         body = status.body();
         assertEquals(1, body.readInt());
@@ -302,7 +388,7 @@ class VoiceTest
         tracker.voice().setSettings(VoiceSettings.OFF);
         for (Talker talker : Arrays.asList(alice, bob))
         {
-            Wire.Frame off = talker.channel.next();
+            Wire.Frame off = talker.next();
             assertEquals(ChannelProtocol.VOICE_CONFIG, off.type);
             DataInputStream body = off.body();
             assertEquals(ChannelProtocol.VOICE_VERSION, body.readUnsignedByte());
@@ -314,11 +400,10 @@ class VoiceTest
         // While it stays off, nothing more is said of it.
         tracker.voice().setMaySpeak(session("Alice"), false);
         tracker.voice().setMaySpeak(session("Alice"), true);
-        alice.channel.stream.setReadTimeout(300);
-        assertThrows(SocketTimeoutException.class, alice.channel::next);
+        assertThrows(SocketTimeoutException.class, () -> alice.next(QUIET_MILLIS));
 
         tracker.voice().setSettings(new VoiceSettings(true, 48, 24000));
-        assertVoiceConfig(alice.channel.next(), true, 48, 24000);
+        assertVoiceConfig(alice.next(), true, 48, 24000);
     }
 
     @Test
@@ -327,9 +412,40 @@ class VoiceTest
         tracker.voice().setSettings(VoiceSettings.OFF);
         ChannelTest.FakePlayer player = new ChannelTest.FakePlayer("Dave", 4);
         ChannelTest.Client client = new ChannelTest.Client(listener.getLocalPort(), tracker.tokens().issue(player));
-        talkers.add(new Talker(player, client));
-        assertEquals(ChannelProtocol.WELCOME, client.next().type);
-        client.stream.setReadTimeout(300);
-        assertThrows(SocketTimeoutException.class, client::next);
+        Talker dave = new Talker(player, client);
+        talkers.add(dave);
+        assertEquals(ChannelProtocol.WELCOME, dave.next().type);
+        // The offer of datagrams is the transport's, and says nothing of voice chat.
+        if (datagrams()) assertEquals(ChannelProtocol.DATAGRAM_OFFER, dave.next().type);
+        assertThrows(SocketTimeoutException.class, () -> dave.next(QUIET_MILLIS));
+    }
+
+    /**
+     * The server tells a speaker when its frames go missing on the way: of the five it sent in two
+     * seconds of speaking, four came.
+     */
+    @Test
+    void lostFramesAreReportedToTheirSpeaker() throws Exception
+    {
+        Talker alice = join("Alice", 1);
+        alice.speak(65534, (byte) 1);
+        alice.speak(65535, (byte) 2);
+        // 0 is lost; the count goes on past where seq wraps.
+        alice.speak(1, (byte) 3);
+        Thread.sleep(VoiceProtocol.REPORT_MILLIS + 100);
+        alice.speak(2, (byte) 4);
+        Wire.Frame report = alice.next();
+        assertEquals(ChannelProtocol.VOICE_REPORT, report.type);
+        assertEquals(5, report.body().readUnsignedShort(), "frames sent");
+        DataInputStream body = report.body();
+        body.readUnsignedShort();
+        assertEquals(4, body.readUnsignedShort(), "frames that came");
+
+        // With nothing lost, nothing is said.
+        alice.speak(3, (byte) 5);
+        alice.speak(4, (byte) 6);
+        Thread.sleep(VoiceProtocol.REPORT_MILLIS + 100);
+        alice.speak(5, (byte) 7);
+        assertThrows(SocketTimeoutException.class, () -> alice.next(QUIET_MILLIS));
     }
 }

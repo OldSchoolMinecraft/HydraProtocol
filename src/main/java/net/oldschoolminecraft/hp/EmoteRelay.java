@@ -128,7 +128,7 @@ public final class EmoteRelay
             emote.lastPlayNanos = now;
             unrestricted = emote.unrestricted;
         }
-        // Outside the lock: a long clip takes a moment. Only this channel's thread plays its emotes.
+        // Outside the lock: a long clip takes a moment. Only the network thread plays emotes.
         // Every play is hashed, allowed or not, so /hydranet emotes recent can name any of them.
         String hash = EmoteHash.of(clip);
         boolean allowed = unrestricted || policy.allows(hash);

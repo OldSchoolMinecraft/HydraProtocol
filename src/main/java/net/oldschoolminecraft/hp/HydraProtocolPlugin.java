@@ -13,7 +13,7 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Opens the Hydra channel ({@link ConnectionListener}) from the config, and keeps the tracker told of
+ * Opens the Hydra channel ({@link NetServer}) from the config, and keeps the tracker told of
  * the server ({@link PlayerSync}) on the scheduler.
  */
 public class HydraProtocolPlugin extends JavaPlugin
@@ -31,7 +31,7 @@ public class HydraProtocolPlugin extends JavaPlugin
     /** The channel's: made anew by each {@link #startChannel}, and read by the scheduler's threads. */
     private volatile ConnectionTracker tracker;
     private volatile PlayerSync sync;
-    private ConnectionListener listener;
+    private NetServer listener;
     private String advertisedHost;
     private int advertisedPort;
     private final List<Integer> tasks = new ArrayList<>();
@@ -64,7 +64,7 @@ public class HydraProtocolPlugin extends JavaPlugin
         tasks.add(scheduler.scheduleSyncRepeatingTask(this, () -> sync.updateViewers(), VIEW_TICKS, VIEW_TICKS));
         // Who is online, under which name, and who of them each player can see: the server thread's too.
         tasks.add(scheduler.scheduleSyncRepeatingTask(this, () -> sync.updatePlayerLists(), LIST_TICKS, LIST_TICKS));
-        // Sending never blocks, and the answers are timed on the channels' own threads.
+        // Sending never blocks, and the answers are timed on the network thread.
         tasks.add(scheduler.scheduleAsyncRepeatingTask(this, () -> tracker.playerLists().pingAll(), 20L, PING_TICKS));
     }
 
@@ -86,11 +86,19 @@ public class HydraProtocolPlugin extends JavaPlugin
             System.err.println("[HydraProtocol] settings.port " + advertisedPort + " is not a port; the channel is disabled");
             return;
         }
+        // Voices go as UDP datagrams where they can; 0 keeps everything on the TCP port.
+        int udpPort = config.getIntOption("settings.udp-port", advertisedPort);
+        if (udpPort < 0 || udpPort > 65535)
+        {
+            System.err.println("[HydraProtocol] settings.udp-port " + udpPort + " is not a port; voices will travel over TCP");
+            udpPort = 0;
+        }
         try
         {
-            listener = new ConnectionListener(bindAddress, advertisedPort, tracker);
+            listener = new NetServer(bindAddress, advertisedPort, udpPort == 0 ? NetServer.NO_DATAGRAMS : udpPort, tracker);
             listener.start();
             System.out.println("[HydraProtocol] Channel listening on " + listener.getLocalAddress()
+                    + (listener.getDatagramPort() == 0 ? " (TCP only)" : " (TCP, and UDP port " + listener.getDatagramPort() + ")")
                     + ", advertised as " + advertisedHost + ":" + advertisedPort);
         } catch (IOException e) {
             listener = null;
@@ -105,10 +113,10 @@ public class HydraProtocolPlugin extends JavaPlugin
         PlayerSync sync = new PlayerSync(getServer(), config, tracker, permissions, petNames);
         // Nobody is told of a player before `updateViewers` has named who can see them.
         tracker.visibility().setSeenByDefault(false);
-        // A channel is welcomed on its own thread; its permissions are read on the server's.
+        // A channel is welcomed on the network thread; its permissions are read on the server's.
         tracker.setAttachListener(session ->
                 getServer().getScheduler().scheduleSyncDelayedTask(this, () -> sync.sendPermissions(session)));
-        // A pet's name arrives on its channel's thread; the chat filter is asked on the server's.
+        // A pet's name arrives on the network thread; the chat filter is asked on the server's.
         tracker.pets().setNameChecker(session ->
                 getServer().getScheduler().scheduleSyncDelayedTask(this, () -> sync.checkPetName(session)));
         this.tracker = tracker;
@@ -117,12 +125,13 @@ public class HydraProtocolPlugin extends JavaPlugin
 
     private void stopChannel()
     {
+        // The channels first, so that each is closed by the tracker and not by its connection's end.
+        if (tracker != null) tracker.closeAll();
         if (listener != null)
         {
             listener.shutdown();
             listener = null;
         }
-        if (tracker != null) tracker.closeAll();
     }
 
     /** Closes the channel, reads the config again and opens it as that says. */
@@ -172,6 +181,12 @@ public class HydraProtocolPlugin extends JavaPlugin
     SocketAddress getListenerAddress()
     {
         return listener == null ? null : listener.getLocalAddress();
+    }
+
+    /** The UDP port voices may travel by, or 0 when they all go over TCP. */
+    int getDatagramPort()
+    {
+        return listener == null ? 0 : listener.getDatagramPort();
     }
 
     public String getAdvertisedHost()

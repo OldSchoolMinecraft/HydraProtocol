@@ -9,14 +9,17 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 
 /**
- * The framing both of the channel's streams use, the channel's own ({@link ChannelProtocol}) and the
- * voice stream ({@link VoiceProtocol}), in both directions:
+ * How a message ({@link ChannelProtocol}) is framed on a channel's TCP connection, in both
+ * directions:
  *
  * <pre>
- *   u32 length   bytes that follow (the type and the payload), 1..the stream's largest frame
+ *   u32 length   bytes that follow (the type and the payload), 1..the largest frame
  *   u8  type
  *   ... payload
  * </pre>
+ *
+ * A message sent as a UDP datagram is the same type and payload after the session's key, with no
+ * length ({@link NetServer}).
  *
  * Integers are big-endian. A {@code string} is a u16 byte length and UTF-8 bytes; a {@code text}
  * is a u32 byte length and UTF-8 bytes.

@@ -1,0 +1,114 @@
+# HydraProtocol
+
+A Poseidon (Beta 1.7.3) plugin that gives Hydra clients, such as Oxide, a second connection to the server alongside the normal game connection. Features that vanilla Beta has no packets for use this side channel. The rest of the game is unaffected, and vanilla clients can join and play as usual.
+
+## What it does
+
+When a Hydra client logs in, the server sends it a one-time token and the host and port of the side channel. The client opens a TCP connection there and uses the token to identify itself. Voice travels as UDP datagrams where those get through, and over the same TCP connection where they don't; nothing needs setting up on the client for either. Over that channel the plugin handles:
+
+- **Emotes.** A player's emotes are passed on to the players who can see them. You can let every emote through, or allow only specific ones (see below).
+- **Pets.** Each client reports where its pet is, and nearby players are told so they can draw it. Pet names go through ChatGuard before anyone else sees them, if ChatGuard is installed.
+- **Proximity voice chat.** Voice is relayed to players within a set range, or across the whole world. Admins can mute players, and speaking can be limited to a permission node.
+- **Player status.** Other clients are told things like whether a player is on Oxide, and whether the player's classic walking animation should be shown.
+- **Player list.** Each client gets the online players with their PermissionsEx prefix and suffix, plus each player's ping.
+- **Permissions.** Each client is sent the player's `oxide.*` permission nodes, so it knows which client-side features the player is allowed to use. The plugin checks for changes every few seconds.
+
+Players hidden from someone (vanished, for example) stay hidden: their status, emotes and pet are only sent to players who can see them.
+
+## Requirements
+
+- A Poseidon server running on Java 8
+- One open TCP port for the side channel (25569 by default)
+- The same port open for UDP, for voice chat. Without it voice still works, over TCP, but a lost packet then holds up the voices after it
+- An Oxide client that speaks channel protocol 2 (see [Client versions](#client-versions))
+- Optional: **PermissionsEx**, which provides the permission nodes and the rank prefixes and suffixes in the player list
+- Optional: **ChatGuard**, which filters pet names
+
+## Setup
+
+1. Put `HydraProtocol.jar` in `plugins/` and start the server once to create the config.
+2. Set `settings.host` to the public address or hostname clients should connect to. Until you do, the channel stays off.
+3. Open `settings.port` for TCP and `settings.udp-port` for UDP in your firewall.
+4. Run `/hydranet reload` or restart the server.
+
+## Configuration
+
+```yaml
+settings:
+  host: IP_OR_HOST_HERE        # address clients are told to connect to
+  port: 25569                  # TCP
+  udp-port: 25569              # UDP, for voice; defaults to port, 0 turns UDP off
+  bind-address: 0.0.0.0        # local address to listen on
+  token-lifetime-seconds: 60   # how long a client has to open the channel after joining
+  permission-refresh-seconds: 5
+voice:
+  enabled: true
+  range: 48                    # in blocks; 0 for the whole world
+  max-bitrate: 32000           # 6000 to 64000
+  require-permission: false    # if true, players need oxide.voice.speak to be heard
+  muted: []
+player-list:
+  format: "{prefix}{name}{suffix}"  # {prefix}, {suffix}, {name}, {username}; & colour codes work
+emotes:
+  mode: all                    # or "allowlist"
+  allow-builtin: true          # Oxide's own emotes are always allowed in allowlist mode
+  allowed: []                  # fingerprints, each optionally followed by a label
+```
+
+An emote's fingerprint is the SHA-256 hash of its clip JSON. You usually don't need to work these out yourself: have someone play the emote, then run `/hydranet emotes allow <player>`.
+
+## Commands
+
+All commands need op or `hydranet.admin`.
+
+| Command | Description |
+| --- | --- |
+| `/hydranet reload` | Reload the config and reopen the channel. Connected clients reconnect when they rejoin. |
+| `/hydranet status` | Show the channel's state and ports, then each connected client with its ping, its voice state and whether its voice travels over UDP or TCP. |
+| `/hydranet mute <player>` | Mute a player in voice chat. |
+| `/hydranet unmute <player>` | Unmute a player. |
+| `/hydranet emotes` | Show the emote mode and the allowlist. |
+| `/hydranet emotes recent` | List recently played emotes with their fingerprints. |
+| `/hydranet emotes allow <player\|hash> [label]` | Allow the emote a player last played, or a fingerprint. |
+| `/hydranet emotes deny <hash>` | Remove a fingerprint from the allowlist. |
+| `/hydranet emotes mode <all\|allowlist>` | Switch between allowing every emote and only listed ones. |
+
+## Permissions
+
+| Node | Effect |
+| --- | --- |
+| `hydranet.admin` | Use `/hydranet`. |
+| `oxide.pets` | Have a pet that other players can see. Without it, the client doesn't show the player's pet at all. |
+| `oxide.special.classicwalk` | Other players see this player's classic walking animation. |
+| `oxide.voice.speak` | Be heard in voice chat, when `voice.require-permission` is on. |
+| `oxide.emotes.any` | Play any emote, even in allowlist mode. |
+
+Any other node starting with `oxide` is sent to the client as well, and the client decides what it unlocks. Negated nodes (`-oxide.something`) are sent too, so wildcards work the way they do on the server.
+
+## Client versions
+
+This version of the plugin speaks channel protocol 2. Protocol 1, which ran over TCPModem, is gone, so the plugin and the client have to be updated together: an Oxide build from before the change turns the channel down when it is offered and plays on without the features above, as a vanilla client would, until it is updated.
+
+## How the network works
+
+The whole channel runs on one thread (`hydra-net`), however many players are connected. Every message type is a channel, registered once with how its messages must travel:
+
+- **Reliable** messages (emotes, pets, status, permissions) always go over the client's TCP connection.
+- **Realtime** messages (voice) go as UDP datagrams once the client has shown that datagrams pass both ways, and over the TCP connection ahead of everything else until then. If datagrams stop passing, both sides go back to TCP by themselves.
+
+A datagram is only accepted if it carries the key its client was given over TCP and comes from the address that client's TCP connection comes from. `/hydranet status` shows which way each player's voice is travelling.
+
+## Building
+
+The plugin has no dependencies beyond Poseidon. The Gradle wrapper needs JDK 21 to run, but the plugin itself is compiled for Java 8.
+
+```bash
+JAVA_HOME=/path/to/jdk-21 ./gradlew build
+```
+
+The jar ends up in `build/libs/HydraProtocol.jar`. The tests include golden files under `src/test/resources/golden/`, which record the exact bytes of each message. If you change the protocol on purpose, update them.
+
+---
+
+> [!NOTE]
+> AI assistance was used in writing this plugin and its documentation.

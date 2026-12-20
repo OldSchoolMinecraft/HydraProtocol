@@ -20,8 +20,6 @@ dependencies {
     compileOnly(files("libs/PermissionsEx.jar"))
     // Optional at runtime: the chat filter pet names are put through.
     compileOnly(files("libs/ChatGuard.jar"))
-    // Substituted by the included TCPModem build (settings.gradle.kts) and bundled into the jar.
-    implementation("org.example:TCPModem:1.0-SNAPSHOT")
 
     // PlayerHandler is a Bukkit listener; its tests load it.
     testImplementation(files("libs/poseidon.jar"))
@@ -32,14 +30,6 @@ dependencies {
 
 tasks.withType<JavaCompile>().configureEach {
     options.encoding = "UTF-8"
-}
-
-// A plugin jar has to carry its libraries: unpack TCPModem into it.
-tasks.jar {
-    dependsOn(configurations.runtimeClasspath)
-    from({ configurations.runtimeClasspath.get().filter { it.name.endsWith(".jar") }.map { zipTree(it) } })
-    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
-    exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA")
 }
 
 tasks.test {

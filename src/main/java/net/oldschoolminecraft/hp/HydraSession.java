@@ -1,36 +1,58 @@
 package net.oldschoolminecraft.hp;
 
-import net.oldschoolminecraft.tcpmodem.SocketMultiplexer;
-import net.oldschoolminecraft.tcpmodem.VirtualStream;
-
-import java.io.IOException;
-import java.io.OutputStream;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.TimeUnit;
+import java.net.SocketAddress;
+import java.util.ArrayDeque;
+import java.util.HashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * One player's open channel: the multiplexer, the stream the protocol runs on, and a writer thread
- * so that a slow client can never stall the thread that relays to it.
+ * One player's open channel: what waits to be sent to their client, and what each relay keeps of
+ * them. It has no thread and no socket of its own; {@link NetServer} writes what is queued here
+ * when the client's connection takes it, so a slow client can never stall whoever relays to it.
+ *
+ * A message is sent one of two ways, as its channel is registered ({@link Channels}):
+ * {@link #send} for what must arrive, and {@link #sendRealtime} for what is worthless late.
  */
 public final class HydraSession
 {
-    /** Frames waiting for a client that stopped reading; past this it is dropped. */
-    private static final int OUTBOX_LIMIT = 256;
-    private static final byte[] SHUTDOWN = new byte[0];
+    /** Frames waiting for a client that stopped reading; past this, or {@link #OUTBOX_BYTES}, it is dropped. */
+    private static final int OUTBOX_LIMIT = 1024;
+    private static final long OUTBOX_BYTES = 16L << 20;
+    /**
+     * Realtime frames waiting for a client that is sent them over TCP: about a third of a second
+     * of two voices. Past this the oldest goes.
+     */
+    static final int REALTIME_LIMIT = 32;
     static final HydraSession[] NOBODY = new HydraSession[0];
 
     private final ChannelPlayer player;
-    private final SocketMultiplexer multiplexer;
-    private final VirtualStream stream;
+    private final NetServer net;
+    /** The client's TCP connection. */
+    final NetServer.Link link;
+    /** The key the client's datagrams bring, and those it is sent; 0 without UDP. */
+    final long datagramKey;
+
+    /** Guards the three queues below. */
+    private final Object queues = new Object();
     /** What waits to be written: a frame, or the key of one in `latest`. */
-    private final LinkedBlockingQueue<Object> outbox = new LinkedBlockingQueue<>();
+    private final ArrayDeque<Object> outbox = new ArrayDeque<>();
     /** Frames of which only the newest matters ({@link #sendLatest}), by their key. */
-    private final ConcurrentHashMap<Integer, byte[]> latest = new ConcurrentHashMap<>();
+    private final HashMap<Integer, byte[]> latest = new HashMap<>();
+    private long outboxBytes;
+    /** Realtime frames that go over TCP, written before anything in the outbox. */
+    private final ArrayDeque<byte[]> realtime = new ArrayDeque<>();
+
     private final AtomicBoolean closed = new AtomicBoolean();
-    private final Thread writer;
+    /** The network thread has been asked to see to this session ({@link NetServer#wake}). */
+    final AtomicBoolean scheduled = new AtomicBoolean();
+
+    /** Where the client's datagrams last came from, once one did. */
+    private volatile SocketAddress datagramAddress;
+    /** The client said datagrams reach it (its DATAGRAM_PATH). */
+    private volatile boolean datagramPath;
+    /** The client's DATAGRAM_PROBEs. The network thread's alone. */
+    final RateLimit probes = new RateLimit(NetServer.MAX_PROBES_PER_SECOND);
 
     /** What each relay keeps of this player; see {@link ConnectionTracker} on who guards what. */
     final Visibility.State visibility = new Visibility.State();
@@ -42,23 +64,15 @@ public final class HydraSession
 
     /** What the client said it is, for /hydranet status; null until its CLIENT_STATUS. */
     private volatile String client;
-    /** The voice frames this player was not sent because its connection fell behind. */
-    private final AtomicLong voiceDropped = new AtomicLong();
-    /** The voice stream's writer, once the client opened one. */
-    private volatile VoiceWriter voiceWriter;
+    /** The realtime frames this player was not sent because its connection fell behind. */
+    private final AtomicLong realtimeDropped = new AtomicLong();
 
-    HydraSession(ChannelPlayer player, SocketMultiplexer multiplexer, VirtualStream stream)
+    HydraSession(ChannelPlayer player, NetServer net, NetServer.Link link, long datagramKey)
     {
         this.player = player;
-        this.multiplexer = multiplexer;
-        this.stream = stream;
-        this.writer = new Thread(this::writeLoop, "hydra-writer-" + player.getName());
-        this.writer.setDaemon(true);
-    }
-
-    void start()
-    {
-        writer.start();
+        this.net = net;
+        this.link = link;
+        this.datagramKey = datagramKey;
     }
 
     public ChannelPlayer getPlayer()
@@ -77,10 +91,10 @@ public final class HydraSession
         this.client = client;
     }
 
-    /** The voice frames this player was not sent because its connection fell behind. */
-    public long voiceFramesDropped()
+    /** The realtime frames (voices) this player was not sent because its connection fell behind. */
+    public long realtimeFramesDropped()
     {
-        return voiceDropped.get();
+        return realtimeDropped.get();
     }
 
     public boolean isClosed()
@@ -92,13 +106,22 @@ public final class HydraSession
     public void send(byte[] frame)
     {
         if (closed.get()) return;
-        if (outbox.size() >= OUTBOX_LIMIT)
+        synchronized (queues)
+        {
+            if (outbox.size() < OUTBOX_LIMIT && outboxBytes <= OUTBOX_BYTES)
+            {
+                outbox.add(frame);
+                outboxBytes += frame.length;
+                frame = null;
+            }
+        }
+        if (frame != null)
         {
             System.err.println("[HydraProtocol] " + player.getName() + " is not reading its channel; closing it");
             close();
             return;
         }
-        outbox.add(frame);
+        net.wake(this);
     }
 
     /**
@@ -109,97 +132,101 @@ public final class HydraSession
     public void sendLatest(int key, byte[] frame)
     {
         if (closed.get()) return;
-        if (latest.put(key, frame) == null) outbox.add(key);
+        synchronized (queues)
+        {
+            byte[] waiting = latest.put(key, frame);
+            outboxBytes += frame.length;
+            if (waiting == null) outbox.add(key);
+            else outboxBytes -= waiting.length;
+        }
+        net.wake(this);
     }
 
     /** Forgets the frame waiting under `key`, so that one sent after this is written after what is queued now. */
     public void dropLatest(int key)
     {
-        latest.remove(key);
+        synchronized (queues)
+        {
+            byte[] waiting = latest.remove(key);
+            if (waiting != null) outboxBytes -= waiting.length;
+        }
     }
 
     /**
-     * The client opened its voice stream ({@link VoiceProtocol}): voices are written to it from now
-     * on. One it opened before is closed.
+     * Sends a frame of a realtime channel: as a datagram if the client said datagrams reach it, and
+     * otherwise over its TCP connection ahead of everything else that waits there. Never blocks
+     * and never lets such frames pile up: what cannot go at once is lost, the oldest first.
      */
-    void attachVoice(VirtualStream voiceStream)
+    public void sendRealtime(byte[] frame)
     {
-        VoiceWriter next = new VoiceWriter(voiceStream, player.getName(), voiceDropped);
-        VoiceWriter previous;
-        synchronized (this)
+        if (closed.get()) return;
+        SocketAddress to = datagramPath ? datagramAddress : null;
+        if (to != null)
         {
-            if (closed.get())
-            {
-                voiceStream.close();
-                return;
-            }
-            previous = voiceWriter;
-            voiceWriter = next;
+            if (!net.sendDatagram(datagramKey, frame, to)) realtimeDropped.incrementAndGet();
+            return;
         }
-        if (previous != null) previous.close();
-        next.start();
-    }
-
-    /** Whether the client has a voice stream open to be sent voices on. */
-    public boolean hasVoice()
-    {
-        VoiceWriter out = voiceWriter;
-        return out != null && !out.isClosed();
-    }
-
-    /** Queues another player's voice frame; never blocks, and drops the oldest when behind. */
-    public void sendVoice(byte[] frame)
-    {
-        VoiceWriter out = voiceWriter;
-        if (out != null && !out.isClosed() && !closed.get()) out.send(frame);
-    }
-
-    private void writeLoop()
-    {
-        OutputStream out = stream.getOutputStream();
-        try
+        synchronized (queues)
         {
-            while (true)
+            if (realtime.size() >= REALTIME_LIMIT)
             {
-                Object next = outbox.take();
-                if (next == SHUTDOWN) break;
+                // Late voices are worse than lost ones: the oldest goes.
+                realtime.poll();
+                realtimeDropped.incrementAndGet();
+            }
+            realtime.add(frame);
+        }
+        net.wake(this);
+    }
+
+    /** Whether the client is sent realtime frames as datagrams (true) or over TCP. */
+    public boolean usesDatagrams()
+    {
+        return datagramPath && datagramAddress != null;
+    }
+
+    /** A good datagram came from `from`: that is where the client's are sent. */
+    void setDatagramAddress(SocketAddress from)
+    {
+        if (!from.equals(datagramAddress)) datagramAddress = from;
+    }
+
+    /** The client's DATAGRAM_PATH: whether the server's datagrams reach it. */
+    void setDatagramPath(boolean reached)
+    {
+        datagramPath = reached;
+    }
+
+    /** The next frame to write to the client's connection, or null. The network thread's. */
+    byte[] nextFrame()
+    {
+        synchronized (queues)
+        {
+            byte[] urgent = realtime.poll();
+            if (urgent != null) return urgent;
+            for (Object next; (next = outbox.poll()) != null; )
+            {
                 byte[] frame = next instanceof Integer ? latest.remove(next) : (byte[]) next;
                 // Dropped while it waited.
                 if (frame == null) continue;
-                out.write(frame);
-                if (outbox.isEmpty()) out.flush();
+                outboxBytes -= frame.length;
+                return frame;
             }
-        } catch (IOException | InterruptedException e) {
-            close();
+            return null;
         }
     }
 
-    /**
-     * Ends the channel. It never blocks: TCPModem's close waits up to a second for the peer, so that
-     * runs on its own thread (this can be called from the server thread when a player quits).
-     */
+    /** Ends the channel: its connection closes at once. Never blocks, and any thread may call. */
     public void close()
     {
         if (!closed.compareAndSet(false, true)) return;
-        VoiceWriter voice;
-        synchronized (this)
+        synchronized (queues)
         {
-            voice = voiceWriter;
+            outbox.clear();
+            latest.clear();
+            realtime.clear();
+            outboxBytes = 0;
         }
-        if (voice != null) voice.close();
-        outbox.clear();
-        latest.clear();
-        outbox.add(SHUTDOWN);
-        Thread closer = new Thread(() -> {
-            try
-            {
-                writer.join(TimeUnit.SECONDS.toMillis(1));
-            } catch (InterruptedException ignored) {
-                Thread.currentThread().interrupt();
-            }
-            multiplexer.close();
-        }, "hydra-close-" + player.getName());
-        closer.setDaemon(true);
-        closer.start();
+        net.forget(this);
     }
 }

@@ -11,9 +11,10 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Server to client only: offers a Hydra client the TCPModem side channel at host:port. The token is
- * single-use; the client presents it in the channel's HELLO so the server knows which player the
- * connection belongs to.
+ * Server to client only: offers a Hydra client the side channel at host:port, a TCP port
+ * ({@link NetServer}). The token is single-use; the client presents it in the channel's HELLO so the
+ * server knows which player the connection belongs to. The protocol version is
+ * {@link ChannelProtocol#VERSION}; a client that does not speak it opens no channel.
  *
  * Wire layout (after the id byte 252): string16 host (at most 64 chars), int port, int protocol
  * version, string16 token (at most 64 chars).
