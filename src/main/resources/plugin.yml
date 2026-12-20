@@ -3,7 +3,7 @@ version: 2.0
 author: moderator_man
 description: Side channel for Hydra clients (Oxide), relaying emotes, pets, proximity voice chat and client status between players and sending each client its oxide permissions
 softdepend: [PermissionsEx, ChatGuard]
-main: net.oldschoolminecraft.hp.HydraProtocolPlugin
+main: net.oldschoolminecraft.hp.HydraProtocol
 commands:
   hydranet:
     description: Admin command
