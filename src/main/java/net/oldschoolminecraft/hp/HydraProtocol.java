@@ -5,6 +5,7 @@ import net.oldschoolminecraft.hp.handlers.PlayerHandler;
 import net.oldschoolminecraft.hp.hooks.PermissionSource;
 import net.oldschoolminecraft.hp.hooks.PetNameFilter;
 import net.oldschoolminecraft.hp.managers.ChannelManager;
+import net.oldschoolminecraft.hp.managers.ServerListManager;
 import net.oldschoolminecraft.hp.net.Packet252EstablishConnection;
 import net.oldschoolminecraft.hp.util.PluginConfig;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -20,12 +21,14 @@ public class HydraProtocol extends JavaPlugin
     public static final long VIEW_TICKS = 2L; // who can see whom, and who is told of whose pet
     public static final long LIST_TICKS = 10L; // each client's player list
     public static final long PING_TICKS = 100L; // a PING to every client, for the pings in the lists
+    public static final long SERVER_LIST_TICKS = 20L; // whether it is time to ping the server list
     public static final long TOKEN_SWEEP_TICKS = 1200L; // tokens of players who never opened their channel
 
     private PluginConfig config;
     private PermissionSource permissionSource;
     private PetNameFilter petNameFilter;
     private ChannelManager channelManager;
+    private ServerListManager serverListManager;
 
     private final List<Integer> tasks = new ArrayList<>();
 
@@ -38,6 +41,7 @@ public class HydraProtocol extends JavaPlugin
         Packet252EstablishConnection.register();
         channelManager = new ChannelManager(this);
         channelManager.open();
+        serverListManager = new ServerListManager(this);
 
         getServer().getPluginManager().registerEvents(new PlayerHandler(this), this);
 
@@ -74,6 +78,7 @@ public class HydraProtocol extends JavaPlugin
         tasks.add(scheduler.scheduleSyncRepeatingTask(this, () -> channelManager.getSync().refreshPermissions(), permissionTicks, permissionTicks));
         tasks.add(scheduler.scheduleSyncRepeatingTask(this, () -> channelManager.getSync().updateViewers(), VIEW_TICKS, VIEW_TICKS));
         tasks.add(scheduler.scheduleSyncRepeatingTask(this, () -> channelManager.getSync().updatePlayerLists(), LIST_TICKS, LIST_TICKS));
+        tasks.add(scheduler.scheduleSyncRepeatingTask(this, () -> serverListManager.tick(), SERVER_LIST_TICKS, SERVER_LIST_TICKS));
 
         // these touch nothing of the server's, and sending never blocks
         tasks.add(scheduler.scheduleAsyncRepeatingTask(this, () -> channelManager.getTracker().tokens().sweep(), TOKEN_SWEEP_TICKS, TOKEN_SWEEP_TICKS));
@@ -98,5 +103,10 @@ public class HydraProtocol extends JavaPlugin
     public ChannelManager getChannelManager()
     {
         return channelManager;
+    }
+
+    public ServerListManager getServerListManager()
+    {
+        return serverListManager;
     }
 }

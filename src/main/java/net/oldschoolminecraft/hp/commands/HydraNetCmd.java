@@ -4,6 +4,7 @@ import net.oldschoolminecraft.hp.HydraProtocol;
 import net.oldschoolminecraft.hp.data.EmotePolicy;
 import net.oldschoolminecraft.hp.data.VoiceSettings;
 import net.oldschoolminecraft.hp.managers.ChannelManager;
+import net.oldschoolminecraft.hp.managers.ServerListManager;
 import net.oldschoolminecraft.hp.net.HydraSession;
 import net.oldschoolminecraft.hp.protocol.ChannelProtocol;
 import net.oldschoolminecraft.hp.relay.ConnectionTracker;
@@ -11,6 +12,7 @@ import net.oldschoolminecraft.hp.relay.EmoteRelay;
 import net.oldschoolminecraft.hp.relay.VoiceRelay;
 import net.oldschoolminecraft.hp.util.EmoteHash;
 import net.oldschoolminecraft.hp.util.OxidePermissions;
+import net.oldschoolminecraft.hp.util.ServerListClient;
 import org.bukkit.ChatColor;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
@@ -84,6 +86,7 @@ public class HydraNetCmd implements CommandExecutor
     {
         ChannelManager channel = plugin.getChannelManager();
         channel.reload();
+        plugin.getServerListManager().reload();
 
         if (channel.isOpen())
             sender.sendMessage(ChatColor.GREEN + "Reloaded config; channel listening on port " + channel.getPort());
@@ -114,8 +117,20 @@ public class HydraNetCmd implements CommandExecutor
             sender.sendMessage(ChatColor.GRAY + "Voice chat: " + ChatColor.RED + "off");
         }
 
+        sender.sendMessage(ChatColor.GRAY + "Server list: " + serverList());
+
         for (HydraSession session : tracker.sessions())
             sender.sendMessage(ChatColor.GRAY + " " + describe(tracker, session, voice.enabled));
+    }
+
+    private String serverList()
+    {
+        ServerListManager serverList = plugin.getServerListManager();
+        if (!serverList.isEnabled()) return ChatColor.RED + "off";
+
+        ServerListClient.Reply reply = serverList.getLastReply();
+        if (reply == null) return ChatColor.YELLOW + "waiting for an answer";
+        return reply.listed ? ChatColor.GREEN + "listed as " + reply.detail : ChatColor.RED + "not listed: " + reply.detail;
     }
 
     /** One client's line: its player, client, ping and voice chat. */

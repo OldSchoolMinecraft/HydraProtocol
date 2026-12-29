@@ -10,6 +10,9 @@ public class PluginConfig extends Configuration
     /** The placeholder an unedited config has for the advertised host. */
     public static final String UNSET_HOST = "IP_OR_HOST_HERE";
 
+    /** Where the public server list takes pings. */
+    public static final String SERVER_LIST_URL = "https://micro.os-mc.net/servers/ping";
+
     public PluginConfig(File file)
     {
         super(file);
@@ -61,6 +64,15 @@ public class PluginConfig extends Configuration
         generateConfigOption("emotes.allow-builtin", true);
         // Fingerprints, each optionally followed by a space and a label of your own.
         generateConfigOption("emotes.allowed", new java.util.ArrayList<String>());
+        // Whether this server is shown to everyone in Oxide's multiplayer list while it is running.
+        generateConfigOption("server-list.enabled", false);
+        // The address players join by, with :port if it is not the server's own. It has to lead to
+        // this machine. Blank for settings.host.
+        generateConfigOption("server-list.address", "");
+        // Blank for server-name in server.properties.
+        generateConfigOption("server-list.name", "");
+        generateConfigOption("server-list.description", "");
+        generateConfigOption("server-list.url", SERVER_LIST_URL);
     }
 
     /** A true/false option, accepting the quoted words older configs were written with. */
