@@ -12,6 +12,7 @@ When a Hydra client logs in, the server sends it a one-time token and the host a
 - **Player status.** Other clients are told things like whether a player is on Oxide, and whether the player's classic walking animation should be shown.
 - **Player list.** Each client gets the online players with their PermissionsEx prefix and suffix, plus each player's ping.
 - **Permissions.** Each client is sent the player's `oxide.*` permission nodes, so it knows which client-side features the player is allowed to use. The plugin checks for changes every few seconds.
+- **Server list.** If you turn it on, the server appears in the multiplayer list of every Oxide player while it is running (see [Server list](#server-list)).
 
 Players hidden from someone (vanished, for example) stay hidden: their status, emotes and pet are only sent to players who can see them.
 
@@ -53,9 +54,26 @@ emotes:
   mode: all                    # or "allowlist"
   allow-builtin: true          # Oxide's own emotes are always allowed in allowlist mode
   allowed: []                  # fingerprints, each optionally followed by a label
+server-list:
+  enabled: false               # true to show this server in Oxide's multiplayer list
+  address: ''                  # what players join by, e.g. play.example.net or play.example.net:25566; blank for settings.host
+  name: ''                     # blank for server-name in server.properties
+  description: ''
+  url: https://micro.os-mc.net/servers/ping
 ```
 
 An emote's fingerprint is the SHA-256 hash of its clip JSON. You usually don't need to work these out yourself: have someone play the emote, then run `/hydranet emotes allow <player>`.
+
+## Server list
+
+Set `server-list.enabled` to `true` and run `/hydranet reload`, and the server is shown in Oxide's multiplayer list for as long as it runs. It is off by default, so a private server stays private. `/hydranet status` says whether the server is listed, and if not, why.
+
+While it is on, the plugin sends the server's address, game port, name, description, version and player counts to the list once a minute. Players' names are not sent. A server that stops, or turns this off, is gone from the list about three minutes later.
+
+To be listed:
+
+- The address has to point to the machine the server runs on. If its hostname leads somewhere else, such as a proxy, or the host sends outgoing connections from a different IP, the list refuses it.
+- The game port has to be reachable from the internet.
 
 ## Commands
 
@@ -64,7 +82,7 @@ All commands need op or `hydranet.admin`.
 | Command | Description |
 | --- | --- |
 | `/hydranet reload` | Reload the config and reopen the channel. Connected clients reconnect when they rejoin. |
-| `/hydranet status` | Show the channel's state and ports, then each connected client with its ping, its voice state and whether its voice travels over UDP or TCP. |
+| `/hydranet status` | Show the channel's state and ports and whether the server is in the server list, then each connected client with its ping, its voice state and whether its voice travels over UDP or TCP. |
 | `/hydranet mute <player>` | Mute a player in voice chat. |
 | `/hydranet unmute <player>` | Unmute a player. |
 | `/hydranet emotes` | Show the emote mode and the allowlist. |
