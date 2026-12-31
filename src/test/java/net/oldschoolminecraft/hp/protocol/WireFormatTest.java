@@ -1,17 +1,13 @@
 package net.oldschoolminecraft.hp.protocol;
 
 import net.oldschoolminecraft.hp.data.VoiceSettings;
-import net.oldschoolminecraft.hp.handlers.PlayerHandler;
-import net.oldschoolminecraft.hp.net.Packet252EstablishConnection;
 import net.oldschoolminecraft.hp.testing.ClientMessages;
 import net.oldschoolminecraft.hp.testing.Golden;
 import net.oldschoolminecraft.hp.util.OxidePermissions;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
-import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -119,13 +115,6 @@ class WireFormatTest
         bytes("datagram.probe", ClientMessages.datagram(0x0102030405060708L, ClientMessages.datagramProbe(7)));
         bytes("datagram.voice", ClientMessages.datagram(-2L, ClientMessages.voiceFrame(300, VoiceProtocol.FRAME_END, new byte[] { 1, 2, 3 })));
 
-        ByteArrayOutputStream packet = new ByteArrayOutputStream();
-        Packet252EstablishConnection establish = new Packet252EstablishConnection("play.example.org", 25569,
-                ChannelProtocol.VERSION, "0123456789abcdef");
-        establish.a(new DataOutputStream(packet));
-        bytes("packet252", packet.toByteArray());
-        line("packet252.size", establish.a());
-
         Golden.check("wire-format.txt", out.toString());
     }
 
@@ -180,7 +169,6 @@ class WireFormatTest
         line("filter.many", kept.size() + " " + kept.get(kept.size() - 1));
         line("listed.with", new ChannelProtocol.Listed("A", "").with(4, 40000) + " / "
                 + new ChannelProtocol.Listed("A", "", 4, 9).with(4, 9));
-        line("hydraBits", PlayerHandler.isHydraClient(new boolean[] { false, false, false, false, false, true, false, true }));
         line("voiceSettings", describe(new VoiceSettings(true, -3, 1)) + " "
                 + describe(new VoiceSettings(true, 99999, 99999)) + " "
                 + describe(VoiceSettings.OFF));

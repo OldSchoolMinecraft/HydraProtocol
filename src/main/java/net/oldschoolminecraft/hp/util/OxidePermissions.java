@@ -15,6 +15,8 @@ public class OxidePermissions
 {
     /** What a node has to start with to be sent to the client. */
     public static final String PREFIX = "oxide";
+    /** The node that lets a player fly: the client asks for it, or for the Evolutions protocol's FLY. */
+    public static final String FLIGHT = "oxide.staff.flight";
     /**
      * The node a player needs for other players to see the classic walking animation their client
      * has turned on. Without it the client's setting is kept to itself.

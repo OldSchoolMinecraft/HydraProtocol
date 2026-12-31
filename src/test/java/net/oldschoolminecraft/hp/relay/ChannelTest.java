@@ -1,7 +1,6 @@
 package net.oldschoolminecraft.hp.relay;
 
 import net.oldschoolminecraft.hp.data.EmotePolicy;
-import net.oldschoolminecraft.hp.handlers.PlayerHandler;
 import net.oldschoolminecraft.hp.net.HydraSession;
 import net.oldschoolminecraft.hp.net.NetServer;
 import net.oldschoolminecraft.hp.protocol.ChannelProtocol;
@@ -996,18 +995,6 @@ class ChannelTest
         assertEquals(ChannelProtocol.MAX_PERMISSIONS, capped.size());
         // What the filter keeps always fits one frame.
         assertTrue(ChannelProtocol.permissions(capped).length <= ChannelProtocol.MAX_FRAME);
-    }
-
-    @Test
-    void hydraBitsMatchOxidesLoginMarker()
-    {
-        // Oxide sends 0b0000_0101; Poseidon splits it most significant bit first.
-        byte marker = 0b0000_0101;
-        boolean[] bits = new boolean[8];
-        for (int i = 0; i < 8; i++) bits[i] = (marker & (0x80 >> i)) != 0;
-        assertTrue(PlayerHandler.isHydraClient(bits));
-        assertFalse(PlayerHandler.isHydraClient(new boolean[8]));
-        assertFalse(PlayerHandler.isHydraClient(null));
     }
 
     static ChannelProtocol.Listed listed(String name, String displayName, int flags)

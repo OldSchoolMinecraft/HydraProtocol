@@ -4,6 +4,7 @@ import net.oldschoolminecraft.hp.HydraProtocol;
 import net.oldschoolminecraft.hp.data.EmotePolicy;
 import net.oldschoolminecraft.hp.data.VoiceSettings;
 import net.oldschoolminecraft.hp.managers.ChannelManager;
+import net.oldschoolminecraft.hp.managers.EvolutionsManager;
 import net.oldschoolminecraft.hp.managers.ServerListManager;
 import net.oldschoolminecraft.hp.net.HydraSession;
 import net.oldschoolminecraft.hp.protocol.ChannelProtocol;
@@ -118,6 +119,11 @@ public class HydraNetCmd implements CommandExecutor
         }
 
         sender.sendMessage(ChatColor.GRAY + "Server list: " + serverList());
+
+        EvolutionsManager evolutions = plugin.getEvolutionsManager();
+        sender.sendMessage(ChatColor.GRAY + "Evolutions protocol: " + (evolutions.isAvailable() ? ChatColor.GREEN + "on" : ChatColor.RED + "off"));
+        for (String client : evolutions.describeClients()) sender.sendMessage(ChatColor.GRAY + " " + client);
+        sender.sendMessage(ChatColor.GRAY + "Channels:");
 
         for (HydraSession session : tracker.sessions())
             sender.sendMessage(ChatColor.GRAY + " " + describe(tracker, session, voice.enabled));

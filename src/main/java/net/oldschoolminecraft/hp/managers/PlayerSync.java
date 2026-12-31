@@ -24,6 +24,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.function.ToIntFunction;
 
 /**
  * What the tracker needs to know from the server, worked out on the server thread, where Bukkit and
@@ -221,9 +222,10 @@ public class PlayerSync
     /**
      * Names, for each player with a channel, the players their client lists: everyone online they
      * can see ({@link Player#canSee}), themself too, in the server's order, each with the name chat
-     * shows for them. The tracker adds what it knows of each: their flags and their ping.
+     * shows for them. The tracker adds what it knows of each: their flags and their ping. `pings`
+     * is the ping of a player without a channel.
      */
-    public void updatePlayerLists()
+    public void updatePlayerLists(ToIntFunction<Player> pings)
     {
         Player[] online = server.getOnlinePlayers();
         // Each player's name is worked out once a round, however many lists they are in.
@@ -235,7 +237,7 @@ public class PlayerSync
             List<ChannelProtocol.Listed> listed = new ArrayList<>(online.length);
             for (Player player : online)
                 if (player == viewer || viewer.canSee(player))
-                    listed.add(new ChannelProtocol.Listed(player.getName(), listNames.computeIfAbsent(player, this::listName)));
+                    listed.add(new ChannelProtocol.Listed(player.getName(), listNames.computeIfAbsent(player, this::listName), 0, pings.applyAsInt(player)));
             tracker.playerLists().set(session, listed);
         }
     }

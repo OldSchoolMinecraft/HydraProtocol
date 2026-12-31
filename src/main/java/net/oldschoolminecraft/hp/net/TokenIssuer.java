@@ -8,9 +8,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /**
- * The one-time tokens that match an incoming channel to a logged-in player. A player who joins with
- * the Hydra login marker is given one in Packet252EstablishConnection, and the client presents it in
- * the channel's HELLO. Tokens expire, are single-use, and a newer one replaces an older one.
+ * The one-time tokens that match an incoming channel to a logged-in player. A client with the
+ * channel feature is given one in a ChannelOfferEvent, and presents it in the channel's HELLO. Tokens expire, are single-use, and a newer one replaces an older one.
  *
  * Thread-safe without the tracker's lock: the tokens are in a concurrent map.
  */

@@ -2,7 +2,7 @@ package net.oldschoolminecraft.hp.managers;
 
 import net.oldschoolminecraft.hp.HydraProtocol;
 import net.oldschoolminecraft.hp.net.NetServer;
-import net.oldschoolminecraft.hp.net.Packet252EstablishConnection;
+import net.oldschoolminecraft.hp.protocol.ChannelOfferEvent;
 import net.oldschoolminecraft.hp.relay.ConnectionTracker;
 import net.oldschoolminecraft.hp.util.PluginConfig;
 import org.bukkit.scheduler.BukkitScheduler;
@@ -44,7 +44,7 @@ public class ChannelManager
         // there is a tracker even while the channel is off, so commands and tasks have one to ask
         createTracker(Math.max(5, config.getIntOption("settings.token-lifetime-seconds", 60)));
 
-        if (host.isEmpty() || host.equals(PluginConfig.UNSET_HOST) || host.length() > Packet252EstablishConnection.MAX_HOST)
+        if (host.isEmpty() || host.equals(PluginConfig.UNSET_HOST) || host.length() > ChannelOfferEvent.MAX_HOST)
         {
             System.err.println("[HydraProtocol] settings.host is not set in config.yml; the channel is disabled");
             return;

@@ -35,7 +35,7 @@ import java.util.concurrent.TimeUnit;
  *
  * <ul>
  * <li><b>TCP</b>, for {@link Channels.Delivery#RELIABLE} channels. A client connects after
- * Packet252EstablishConnection and says HELLO with its token; from then on its connection carries
+ * ChannelOfferEvent and says HELLO with its token; from then on its connection carries
  * the frames {@link Wire} describes, both ways.</li>
  * <li><b>UDP</b>, for {@link Channels.Delivery#REALTIME} channels, on one socket all sessions
  * share. A welcomed client is sent a DATAGRAM_OFFER with a key of its own; a datagram is that key
