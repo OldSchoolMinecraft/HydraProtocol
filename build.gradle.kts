@@ -41,6 +41,7 @@ tasks.withType<JavaCompile>().configureEach {
 
 tasks.jar {
     from(shaded.map { zipTree(it) }) { exclude("META-INF/**") }
+    from("libs/evolutions-core.LICENSE") { into("META-INF") }
 }
 
 tasks.test {
