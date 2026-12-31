@@ -16,13 +16,13 @@ When a player logs in with a client that speaks the [Evolutions protocol](https:
 
 Players hidden from someone (vanished, for example) stay hidden: their status, emotes and pet are only sent to players who can see them.
 
-Clients that speak the Evolutions protocol but have no Hydra channel, such as Beta Evolutions, get the player list, their ping and their [client privileges](#client-privileges).
+Clients that speak the Evolutions protocol but have no Hydra channel, such as Beta Evolutions, get the player list, their ping, their [client privileges](#client-privileges) and [voice chat](#voice-chat-with-other-clients) with everyone else.
 
 ## Requirements
 
 - A Poseidon server running on Java 8
 - One open TCP port for the side channel (25569 by default)
-- The same port open for UDP, for voice chat. Without it voice still works, over TCP, but a lost packet then holds up the voices after it
+- The same port open for UDP, for voice chat. Without it voice still works between Oxide players, over TCP, but a lost packet then holds up the voices after it. Beta Evolutions players need it
 - An Oxide client that speaks the Evolutions protocol and channel protocol 2 (see [Client versions](#client-versions))
 - Optional: **PermissionsEx**, which provides the permission nodes and the rank prefixes and suffixes in the player list
 - Optional: **ChatGuard**, which filters pet names
@@ -116,9 +116,17 @@ Clients that speak the Evolutions protocol ask the server before they use certai
 - It is listed in `evolutions.everyone`.
 - The protocol turns it on by default, as it does for `QUICK_MINE`.
 
+`VOIP_CONNECT` and `VOIP_TALK` are the exception: they follow the voice chat settings, not their nodes.
+
 `oxide.staff.flight` gives `FLY` too. Without PermissionsEx, only ops have nodes.
 
 Only one plugin on a server can run the protocol. If another one, such as ECC2, already does, HydraProtocol leaves it alone, says so in the log, and Oxide clients don't open the channel.
+
+## Voice chat with other clients
+
+Beta Evolutions players and Oxide players hear each other. A client without the Hydra channel that has the Evolutions protocol's voice feature is offered a voice relay (version 1 of its voice protocol) on `settings.udp-port`, with a secret code of its own. There is nothing to set up: `voice.enabled`, `voice.range`, `voice.require-permission`, mutes and hidden players count for everyone alike.
+
+Beta Evolutions always fades voices over 128 blocks. The plugin tells it a speaker is further away than they are, in the same direction, so that they are as loud as on Oxide and silent at your range. Voice parties are not supported.
 
 ## Client versions
 

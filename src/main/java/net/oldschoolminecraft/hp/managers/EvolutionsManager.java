@@ -10,7 +10,10 @@ import net.oldschoolminecraft.hp.net.Packet222Ping;
 import net.oldschoolminecraft.hp.net.PacketTables;
 import net.oldschoolminecraft.hp.protocol.ChannelOfferEvent;
 import net.oldschoolminecraft.hp.protocol.ChannelProtocol;
+import net.oldschoolminecraft.hp.protocol.RelayProtocol;
 import net.oldschoolminecraft.hp.relay.ConnectionTracker;
+import net.oldschoolminecraft.hp.relay.RelayClient;
+import net.oldschoolminecraft.hp.relay.RelayVoices;
 import net.oldschoolminecraft.hp.util.OxidePermissions;
 import net.oldschoolminecraft.hp.util.RateLimit;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
@@ -22,6 +25,7 @@ import org.retromc.evolutions.core.events.v1.DisconnectEvent;
 import org.retromc.evolutions.core.events.v1.HandshakeInitiationEvent;
 import org.retromc.evolutions.core.events.v1.HandshakeResponseEvent;
 import org.retromc.evolutions.core.events.v1.PlayerListEvent;
+import org.retromc.evolutions.core.events.v1.VoipOfferEvent;
 import org.retromc.evolutions.core.privileges.ClientPrivilege;
 import org.retromc.evolutions.core.privileges.Privileges;
 import org.retromc.evolutions.core.protocol.ConnectionType;
@@ -50,6 +54,8 @@ public class EvolutionsManager
     /** The longest event read from a client, in characters. */
     private static final int MAX_EVENT_LENGTH = 32768;
     private static final Gson GSON = new Gson();
+    private static final String VOICE = ClientPrivilege.VOIP_CONNECT.name();
+    private static final String TALK = ClientPrivilege.VOIP_TALK.name();
 
     /** One player whose client said it speaks the protocol. */
     private static class Client
@@ -57,12 +63,17 @@ public class EvolutionsManager
         private final RateLimit rate = new RateLimit(MAX_EVENTS_PER_SECOND);
         /** What the client answered; null before it has. */
         private HandshakeResponseEvent response;
+        /** They were offered the Hydra channel, which has the voices too. */
+        private boolean channelOffered;
         /** The privileges and the list it was last sent. */
         private Map<String, Boolean> privileges;
         private String list;
         /** The ping it was last sent, 0 once answered. */
         private long pingSentNanos;
         private int ping = ChannelProtocol.UNKNOWN_PING;
+        /** Their place on the voice relay, and which relay that is: a reload makes a new one. */
+        private RelayClient voice;
+        private RelayVoices relay;
 
         private boolean takes(String eventType)
         {
@@ -142,12 +153,19 @@ public class EvolutionsManager
         hello.features.add(Features.PLAYER_LIST);
         hello.features.add(Features.PING);
         if (plugin.getChannelManager().isOpen()) hello.features.add(ChannelOfferEvent.FEATURE);
+        if (plugin.getChannelManager().getTracker().relayVoices().isAvailable()) hello.features.add(Features.VOIP);
         send(player, hello);
     }
 
     public void onQuit(Player player)
     {
+        forget(player);
+    }
+
+    private void forget(Player player)
+    {
         clients.remove(player);
+        plugin.getChannelManager().getTracker().relayVoices().remove(player.getUniqueId());
     }
 
     private void onEvent(Player player, String json)
@@ -158,7 +176,7 @@ public class EvolutionsManager
         JsonEvent event = read(json);
         if (event instanceof HandshakeResponseEvent && client.response == null) onResponse(player, client, (HandshakeResponseEvent) event);
         if (event instanceof PlayerListEvent) sendList(player, client, true);
-        if (event instanceof DisconnectEvent) clients.remove(player);
+        if (event instanceof DisconnectEvent) forget(player);
     }
 
     /**
@@ -200,16 +218,17 @@ public class EvolutionsManager
     {
         if (!response.accepted)
         {
-            clients.remove(player);
+            forget(player);
             return;
         }
 
         client.response = response;
-        sendPrivileges(player, client);
-        ping(player, client);
-
         ChannelManager channel = plugin.getChannelManager();
-        if (!channel.isOpen() || !client.takes(ChannelOfferEvent.TYPE)) return;
+        client.channelOffered = channel.isOpen() && client.takes(ChannelOfferEvent.TYPE);
+        sendPrivileges(player, client);
+        offerVoice(player, client);
+        ping(player, client);
+        if (!client.channelOffered) return;
 
         // the client opens its channel with this token, which says whose it is
         String token = channel.getTracker().tokens().issue(new BukkitChannelPlayer(player));
@@ -222,7 +241,38 @@ public class EvolutionsManager
     public void refreshPrivileges()
     {
         for (Map.Entry<Player, Client> entry : clients.entrySet())
-            if (entry.getValue().response != null) sendPrivileges(entry.getKey(), entry.getValue());
+        {
+            if (entry.getValue().response == null) continue;
+            sendPrivileges(entry.getKey(), entry.getValue());
+            offerVoice(entry.getKey(), entry.getValue());
+        }
+    }
+
+    // -- voice chat, for clients without the Hydra channel
+
+    /** Whether the client has voice chat by the relay. */
+    private boolean usesRelay(Client client)
+    {
+        return !client.channelOffered && client.takes(VoipOfferEvent.TYPE)
+                && plugin.getChannelManager().getTracker().relayVoices().isAvailable();
+    }
+
+    /** Tells the client where the voice relay is and lets it in, unless it was told of this one. */
+    private void offerVoice(Player player, Client client)
+    {
+        if (!usesRelay(client)) return;
+        ChannelManager channel = plugin.getChannelManager();
+        RelayVoices relay = channel.getTracker().relayVoices();
+        boolean known = client.relay == relay;
+        if (!known)
+        {
+            client.voice = relay.admit(player.getUniqueId(), player.getEntityId());
+            client.relay = relay;
+        }
+        relay.setMaySpeak(client.voice, channel.getSync().maySpeak(player));
+        if (!known)
+            send(player, new VoipOfferEvent(player.getUniqueId(), RelayVoices.codeOf(client.voice), channel.getHost(),
+                    channel.getDatagramPort(), RelayProtocol.VERSION));
     }
 
     private void sendPrivileges(Player player, Client client)
@@ -231,6 +281,10 @@ public class EvolutionsManager
         List<String> everyone = plugin.getConfig().getStringList("evolutions.everyone", new ArrayList<>());
         ClientPrivilegesEvent event = privilegesOf(node -> permissions.has(player, node), everyone)
                 .restrictedTo(client.response.privileges);
+        // Voice chat goes by the plugin's own rules, the same for every client.
+        boolean relay = usesRelay(client);
+        if (event.getAllById().containsKey(VOICE)) event.setPrivilege(VOICE, relay);
+        if (event.getAllById().containsKey(TALK)) event.setPrivilege(TALK, relay && plugin.getChannelManager().getSync().maySpeak(player));
 
         Map<String, Boolean> privileges = event.getAllById();
         if (privileges.equals(client.privileges)) return;
@@ -337,7 +391,15 @@ public class EvolutionsManager
         {
             HandshakeResponseEvent response = entry.getValue().response;
             if (response == null) continue;
-            lines.add(entry.getKey().getName() + ": " + response.getEffectiveClientType() + " " + response.getEffectiveClientVersion());
+            String line = entry.getKey().getName() + ": " + response.getEffectiveClientType() + " " + response.getEffectiveClientVersion();
+            RelayClient voice = entry.getValue().voice;
+            if (voice != null && usesRelay(entry.getValue()))
+            {
+                String state = !voice.isConnected() ? "voice off" : voice.maySpeak() ? "voice on" : "voice on, muted";
+                if (voice.isConnected() && System.nanoTime() - voice.lastSpokeNanos() < TimeUnit.SECONDS.toNanos(1)) state = "speaking";
+                line += " (" + state + ")";
+            }
+            lines.add(line);
         }
         return lines;
     }

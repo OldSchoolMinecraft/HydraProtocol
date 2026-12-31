@@ -169,6 +169,7 @@ public class HydraNetCmd implements CommandExecutor
     private void mute(CommandSender sender, String name, boolean mute)
     {
         boolean changed = plugin.getChannelManager().getSync().setMuted(name, mute);
+        plugin.getEvolutionsManager().refreshPrivileges();
 
         if (mute && changed) sender.sendMessage(ChatColor.GREEN + name + " is now muted in voice chat");
         if (mute && !changed) sender.sendMessage(ChatColor.YELLOW + name + " was already muted in voice chat");

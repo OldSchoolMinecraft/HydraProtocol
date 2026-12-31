@@ -8,6 +8,8 @@ import net.oldschoolminecraft.hp.hooks.PetNameFilter;
 import net.oldschoolminecraft.hp.net.HydraSession;
 import net.oldschoolminecraft.hp.protocol.ChannelProtocol;
 import net.oldschoolminecraft.hp.relay.ConnectionTracker;
+import net.oldschoolminecraft.hp.relay.RelayClient;
+import net.oldschoolminecraft.hp.relay.VoicePlace;
 import net.oldschoolminecraft.hp.util.ListNames;
 import net.oldschoolminecraft.hp.util.OxidePermissions;
 import net.oldschoolminecraft.hp.util.PluginConfig;
@@ -38,6 +40,9 @@ public class PlayerSync
      * of players within 64; the rest is so that it knows where one is before it has to draw it.
      */
     static final double PET_VIEW_RANGE = 96.0;
+
+    /** A player's eyes above their feet. */
+    private static final double EYE_HEIGHT = 1.62;
 
     private final Server server;
     private final PluginConfig config;
@@ -145,7 +150,7 @@ public class PlayerSync
     }
 
     /** Whether a player's voice is passed on: voice chat is on, they hold the node if one is needed, and nobody muted them. */
-    private boolean maySpeak(Player player)
+    public boolean maySpeak(Player player)
     {
         return tracker.voice().settings().enabled
                 && (!voiceNeedsPermission || permissions.has(player, OxidePermissions.VOICE_SPEAK))
@@ -217,6 +222,52 @@ public class PlayerSync
             tracker.pets().setViewers(sessions.get(i), near);
             tracker.voice().setListeners(sessions.get(i), hearing);
         }
+        updateRelayListeners(sessions, players, places, voice);
+    }
+
+    /** Names who hears whom where a player who has voice chat by the relay is either of them. */
+    private void updateRelayListeners(List<HydraSession> sessions, Player[] players, Location[] places, VoiceSettings voice)
+    {
+        List<Player> relayPlayers = new ArrayList<>();
+        List<RelayClient> clients = new ArrayList<>();
+        for (Player player : server.getOnlinePlayers())
+        {
+            RelayClient client = tracker.relayVoices().get(player.getUniqueId());
+            if (client == null) continue;
+            relayPlayers.add(player);
+            clients.add(client);
+        }
+        for (int i = 0; i < players.length; i++)
+        {
+            List<RelayClient> hearing = new ArrayList<>();
+            for (int j = 0; players[i] != null && j < clients.size(); j++)
+                if (hears(relayPlayers.get(j), relayPlayers.get(j).getLocation(), players[i], places[i], voice)) hearing.add(clients.get(j));
+            tracker.relayVoices().setListeners(sessions.get(i), players[i] == null ? null : placeOf(players[i], places[i]), hearing);
+        }
+        for (int i = 0; i < clients.size(); i++)
+        {
+            Player speaker = relayPlayers.get(i);
+            Location at = speaker.getLocation();
+            List<HydraSession> hearing = new ArrayList<>();
+            List<RelayClient> relayHearing = new ArrayList<>();
+            for (int j = 0; j < players.length; j++)
+                if (players[j] != null && hears(players[j], places[j], speaker, at, voice)) hearing.add(sessions.get(j));
+            for (int j = 0; j < clients.size(); j++)
+                if (hears(relayPlayers.get(j), relayPlayers.get(j).getLocation(), speaker, at, voice)) relayHearing.add(clients.get(j));
+            tracker.relayVoices().setListeners(clients.get(i), placeOf(speaker, at), hearing, relayHearing);
+        }
+    }
+
+    private static VoicePlace placeOf(Player player, Location at)
+    {
+        return new VoicePlace(player.getUniqueId(), at.getX(), at.getY() + EYE_HEIGHT, at.getZ());
+    }
+
+    /** Whether a voice carries from `speaker` to `listener`: as in {@link #updateViewers}. */
+    private static boolean hears(Player listener, Location ear, Player speaker, Location at, VoiceSettings voice)
+    {
+        return voice.enabled && listener != speaker && ear.getWorld() == at.getWorld() && listener.canSee(speaker)
+                && (voice.range == 0 || ear.distanceSquared(at) <= (double) voice.range * voice.range);
     }
 
     /**

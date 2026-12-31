@@ -150,10 +150,16 @@ public class ChannelManager
         return server == null ? null : server.getLocalAddress();
     }
 
+    /** The UDP port, or 0 without one. */
+    public int getDatagramPort()
+    {
+        return server == null ? 0 : server.getDatagramPort();
+    }
+
     /** "(TCP only)", or "(TCP, and UDP port N)" when voices may travel as datagrams. */
     public String describeTransports()
     {
-        int udpPort = server == null ? 0 : server.getDatagramPort();
+        int udpPort = getDatagramPort();
         return udpPort == 0 ? "(TCP only)" : "(TCP, and UDP port " + udpPort + ")";
     }
 }

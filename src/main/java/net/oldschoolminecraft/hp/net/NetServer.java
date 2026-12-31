@@ -136,6 +136,7 @@ public class NetServer extends Thread
         this.acceptor = acceptor;
         this.datagrams = datagramPort == NO_DATAGRAMS ? null : openDatagrams(host, datagramPort);
         this.datagramPort = datagrams == null ? 0 : ((InetSocketAddress) datagrams.getLocalAddress()).getPort();
+        if (datagrams != null) tracker.relayVoices().setOutlet(this::sendRelayed);
     }
 
     private static InetSocketAddress address(String host, int port)
@@ -394,7 +395,14 @@ public class NetServer extends Thread
     {
         if (in.remaining() < DATAGRAM_HEADER || !(from instanceof InetSocketAddress)) return;
         HydraSession session = byKey.get(in.getLong());
-        if (session == null || session.isClosed()) return;
+        if (session == null)
+        {
+            // No channel's: the voice relay shares the port.
+            in.position(0);
+            tracker.relayVoices().receive(from, in);
+            return;
+        }
+        if (session.isClosed()) return;
         if (!((InetSocketAddress) from).getAddress().equals(session.link.address())) return;
         int type = in.get() & 0xFF;
         if (type == ChannelProtocol.DATAGRAM_PROBE)
@@ -435,6 +443,17 @@ public class NetServer extends Thread
         }
     }
 
+    /** Sends a datagram of the voice relay's, or loses it. Never blocks. */
+    private void sendRelayed(ByteBuffer datagram, SocketAddress to)
+    {
+        try
+        {
+            datagrams.send(datagram, to);
+        } catch (IOException e) {
+            // Lost, as any datagram may be.
+        }
+    }
+
     /** `session` has something to write, or ended: this thread sees to it. Any thread may call. */
     void wake(HydraSession session)
     {
@@ -455,6 +474,7 @@ public class NetServer extends Thread
     public void shutdown()
     {
         stopped = true;
+        tracker.relayVoices().setOutlet(null);
         if (getState() == State.NEW)
         {
             closeAll();
