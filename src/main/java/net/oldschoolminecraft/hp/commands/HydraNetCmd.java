@@ -4,6 +4,7 @@ import net.oldschoolminecraft.hp.HydraProtocol;
 import net.oldschoolminecraft.hp.data.EmotePolicy;
 import net.oldschoolminecraft.hp.data.VoiceSettings;
 import net.oldschoolminecraft.hp.managers.ChannelManager;
+import net.oldschoolminecraft.hp.managers.EvolutionsManager;
 import net.oldschoolminecraft.hp.managers.ServerListManager;
 import net.oldschoolminecraft.hp.net.HydraSession;
 import net.oldschoolminecraft.hp.protocol.ChannelProtocol;
@@ -119,6 +120,11 @@ public class HydraNetCmd implements CommandExecutor
 
         sender.sendMessage(ChatColor.GRAY + "Server list: " + serverList());
 
+        EvolutionsManager evolutions = plugin.getEvolutionsManager();
+        sender.sendMessage(ChatColor.GRAY + "Evolutions protocol: " + (evolutions.isAvailable() ? ChatColor.GREEN + "on" : ChatColor.RED + "off"));
+        for (String client : evolutions.describeClients()) sender.sendMessage(ChatColor.GRAY + " " + client);
+        sender.sendMessage(ChatColor.GRAY + "Channels:");
+
         for (HydraSession session : tracker.sessions())
             sender.sendMessage(ChatColor.GRAY + " " + describe(tracker, session, voice.enabled));
     }
@@ -163,6 +169,7 @@ public class HydraNetCmd implements CommandExecutor
     private void mute(CommandSender sender, String name, boolean mute)
     {
         boolean changed = plugin.getChannelManager().getSync().setMuted(name, mute);
+        plugin.getEvolutionsManager().refreshPrivileges();
 
         if (mute && changed) sender.sendMessage(ChatColor.GREEN + name + " is now muted in voice chat");
         if (mute && !changed) sender.sendMessage(ChatColor.YELLOW + name + " was already muted in voice chat");

@@ -27,7 +27,8 @@ import java.util.function.Consumer;
  * <li>{@link PetRelay}: where each player's pet is, and whether its name may be shown;</li>
  * <li>{@link EmoteRelay}: the emotes players play;</li>
  * <li>{@link PlayerListRelay}: each client's player list and the pings in it;</li>
- * <li>{@link VoiceRelay}: voice chat.</li>
+ * <li>{@link VoiceRelay}: voice chat;</li>
+ * <li>{@link RelayVoices}: voice chat with players who have no channel.</li>
  * </ul>
  *
  * What clients say reaches the relays through {@link Channels}: each message type is registered
@@ -60,6 +61,7 @@ public class ConnectionTracker
     private final EmoteRelay emotes = new EmoteRelay(this);
     private final PlayerListRelay playerLists = new PlayerListRelay(this);
     private final VoiceRelay voice = new VoiceRelay(this);
+    private final RelayVoices relayVoices = new RelayVoices(voice);
 
     /** The most bytes of a message that holds a few numbers and short strings; a later client's may have grown. */
     private static final int SMALL_MESSAGE = 1024;
@@ -130,6 +132,11 @@ public class ConnectionTracker
     public VoiceRelay voice()
     {
         return voice;
+    }
+
+    public RelayVoices relayVoices()
+    {
+        return relayVoices;
     }
 
     private static String key(String playerName)

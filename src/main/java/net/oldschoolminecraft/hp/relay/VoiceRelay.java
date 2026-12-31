@@ -40,6 +40,9 @@ public class VoiceRelay
         private volatile boolean maySpeak;
         /** The channels near enough to hear this player, named by the plugin. */
         private volatile HydraSession[] listeners = HydraSession.NOBODY;
+        /** Those near enough who hear by the relay, and where this player is to them ({@link RelayVoices}). */
+        volatile RelayClient[] relayListeners = RelayClient.NOBODY;
+        volatile VoicePlace place;
         /** When this player's voice was last passed on, for /hydranet status. */
         private volatile long lastSpokeNanos;
         /** What this client's VOICE_CONFIG last said it may do; null before the first. Guarded by the tracker's lock. */
@@ -208,6 +211,7 @@ public class VoiceRelay
                         frame.payload, VoiceProtocol.OPUS_OFFSET, frame.opusLength());
             listener.sendRealtime(out);
         }
+        tracker.relayVoices().pass(voice.place, voice.relayListeners, frame.payload, VoiceProtocol.OPUS_OFFSET, frame.opusLength(), now);
     }
 
     /**

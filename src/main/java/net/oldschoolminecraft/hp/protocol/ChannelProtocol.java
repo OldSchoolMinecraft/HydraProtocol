@@ -13,16 +13,16 @@ import java.util.List;
  * beside the game's own connection. Every message is a {@code u8 type} and a payload. Each type is
  * a channel ({@link Channels}), and how a message travels follows from how its channel is
  * registered, never from what it says: most go over the TCP connection the client opens after
- * Packet252EstablishConnection, in the frames {@link Wire} describes, of at most {@link #MAX_FRAME}
+ * {@link ChannelOfferEvent}, in the frames {@link Wire} describes, of at most {@link #MAX_FRAME}
  * bytes; VOICE goes as UDP datagrams where they reach the client ({@link NetServer}). Messages of
  * unknown types are skipped, so later versions can add them.
  *
  * Version 1 said the same messages over a TCPModem connection, with voice on a second stream of
- * it. A client of that version is offered version 2 in Packet252EstablishConnection and opens no
- * channel; it plays on without one.
+ * it. A client of that version does not know the event that offers the channel, so it is never
+ * offered one and plays on without.
  *
  * <pre>
- *   HELLO         0x01  C→S  string token          the token from Packet252EstablishConnection;
+ *   HELLO         0x01  C→S  string token          the token from ChannelOfferEvent;
  *                                                  the first message of the connection
  *   WELCOME       0x02  S→C  (empty)               the token was accepted
  *   CLIENT_STATUS 0x03  C→S  string client, string version, i32 flags, string petName

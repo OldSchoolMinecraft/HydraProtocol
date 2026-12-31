@@ -39,7 +39,7 @@ public class PlayerListRelay
      * player can see, themself among them, and names them again whenever that may have changed. Each
      * is listed with those of the flags the others are told of them that say what they play with
      * ({@link ChannelProtocol#LISTED_FLAGS}), so a player whose channel ends is listed without them,
-     * and with the ping their channel measured. The client is sent the list only when it is not the
+     * and with the ping their channel measured, or else the one `players` has. The client is sent the list only when it is not the
      * one it was last sent.
      */
     public void set(HydraSession viewer, List<ChannelProtocol.Listed> players)
@@ -52,7 +52,7 @@ public class PlayerListRelay
             {
                 HydraSession session = tracker.session(player.name);
                 if (session == null)
-                    listed.add(player.with(0, ChannelProtocol.UNKNOWN_PING));
+                    listed.add(player.with(0, player.ping));
                 else
                     listed.add(player.with(tracker.statuses().listedFlags(session), session.list.ping));
             }

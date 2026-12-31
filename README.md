@@ -4,7 +4,7 @@ A Poseidon (Beta 1.7.3) plugin that gives Hydra clients, such as Oxide, a second
 
 ## What it does
 
-When a Hydra client logs in, the server sends it a one-time token and the host and port of the side channel. The client opens a TCP connection there and uses the token to identify itself. Voice travels as UDP datagrams where those get through, and over the same TCP connection where they don't; nothing needs setting up on the client for either. Over that channel the plugin handles:
+When a player logs in with a client that speaks the [Evolutions protocol](https://github.com/retromcorg/Evolutions-Core), the plugin and the client tell each other which features they have. A client that has the Hydra channel, such as Oxide, is then sent a one-time token and the host and port of the side channel. The client opens a TCP connection there and uses the token to identify itself. Voice travels as UDP datagrams where those get through, and over the same TCP connection where they don't; nothing needs setting up on the client for either. Over that channel the plugin handles:
 
 - **Emotes.** A player's emotes are passed on to the players who can see them. You can let every emote through, or allow only specific ones (see below).
 - **Pets.** Each client reports where its pet is, and nearby players are told so they can draw it. Pet names go through ChatGuard before anyone else sees them, if ChatGuard is installed.
@@ -16,12 +16,14 @@ When a Hydra client logs in, the server sends it a one-time token and the host a
 
 Players hidden from someone (vanished, for example) stay hidden: their status, emotes and pet are only sent to players who can see them.
 
+Clients that speak the Evolutions protocol but have no Hydra channel, such as Beta Evolutions, get the player list, their ping, their [client privileges](#client-privileges) and [voice chat](#voice-chat-with-other-clients) with everyone else.
+
 ## Requirements
 
 - A Poseidon server running on Java 8
 - One open TCP port for the side channel (25569 by default)
-- The same port open for UDP, for voice chat. Without it voice still works, over TCP, but a lost packet then holds up the voices after it
-- An Oxide client that speaks channel protocol 2 (see [Client versions](#client-versions))
+- The same port open for UDP, for voice chat. Without it voice still works between Oxide players, over TCP, but a lost packet then holds up the voices after it. Beta Evolutions players need it
+- An Oxide client that speaks the Evolutions protocol and channel protocol 2 (see [Client versions](#client-versions))
 - Optional: **PermissionsEx**, which provides the permission nodes and the rank prefixes and suffixes in the player list
 - Optional: **ChatGuard**, which filters pet names
 
@@ -54,6 +56,9 @@ emotes:
   mode: all                    # or "allowlist"
   allow-builtin: true          # Oxide's own emotes are always allowed in allowlist mode
   allowed: []                  # fingerprints, each optionally followed by a label
+evolutions:
+  enabled: true                # speak the Evolutions protocol; needed for the channel. Read at startup only
+  everyone: [PLAYER_LIST]      # client privileges every player has
 server-list:
   enabled: false               # true to show this server in Oxide's multiplayer list
   address: ''                  # what players join by, e.g. play.example.net or play.example.net:25566; blank for settings.host
@@ -103,9 +108,29 @@ All commands need op or `hydranet.admin`.
 
 Any other node starting with `oxide` is sent to the client as well, and the client decides what it unlocks. Negated nodes (`-oxide.something`) are sent too, so wildcards work the way they do on the server.
 
+## Client privileges
+
+Clients that speak the Evolutions protocol ask the server before they use certain features, such as flight or full brightness. The plugin tells each client what its player may do, and tells it again within a few seconds when that changes. A player has a privilege if one of these is true:
+
+- They have its permission node: `evolutions.client.` and the privilege, for example `evolutions.client.fly`. The full list is in [Evolutions Core](https://github.com/retromcorg/Evolutions-Core).
+- It is listed in `evolutions.everyone`.
+- The protocol turns it on by default, as it does for `QUICK_MINE`.
+
+`VOIP_CONNECT` and `VOIP_TALK` are the exception: they follow the voice chat settings, not their nodes.
+
+`oxide.staff.flight` gives `FLY` too. Without PermissionsEx, only ops have nodes.
+
+Only one plugin on a server can run the protocol. If another one, such as ECC2, already does, HydraProtocol leaves it alone, says so in the log, and Oxide clients don't open the channel.
+
+## Voice chat with other clients
+
+Beta Evolutions players and Oxide players hear each other. A client without the Hydra channel that has the Evolutions protocol's voice feature is offered a voice relay (version 1 of its voice protocol) on `settings.udp-port`, with a secret code of its own. There is nothing to set up: `voice.enabled`, `voice.range`, `voice.require-permission`, mutes and hidden players count for everyone alike.
+
+Beta Evolutions always fades voices over 128 blocks. The plugin tells it a speaker is further away than they are, in the same direction, so that they are as loud as on Oxide and silent at your range. Voice parties are not supported.
+
 ## Client versions
 
-This version of the plugin speaks channel protocol 2. Protocol 1, which ran over TCPModem, is gone, so the plugin and the client have to be updated together: an Oxide build from before the change turns the channel down when it is offered and plays on without the features above, as a vanilla client would, until it is updated.
+This version of the plugin speaks channel protocol 2. Protocol 1, which ran over TCPModem, is gone, so the plugin and the client have to be updated together: an Oxide build from before the change is never offered the channel and plays on without the features above, as a vanilla client would, until it is updated.
 
 ## How the network works
 
@@ -118,7 +143,7 @@ A datagram is only accepted if it carries the key its client was given over TCP 
 
 ## Building
 
-The plugin has no dependencies beyond Poseidon. The Gradle wrapper needs JDK 21 to run, but the plugin itself is compiled for Java 8.
+The plugin needs nothing on the server beyond Poseidon. Evolutions Core 1.1.0 (MIT) is in `libs/`, built from commit 2a87a2e, and goes into the jar. The Gradle wrapper needs JDK 21 to run, but the plugin itself is compiled for Java 8.
 
 ```bash
 JAVA_HOME=/path/to/jdk-21 ./gradlew build

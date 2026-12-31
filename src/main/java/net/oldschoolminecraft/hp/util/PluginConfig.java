@@ -55,6 +55,12 @@ public class PluginConfig extends Configuration
         // PermissionsEx, {name} the name chat shows for them (a nickname, or their name), and
         // {username} always their name. & colour codes work here and in prefixes.
         generateConfigOption("player-list.format", ListNames.DEFAULT_FORMAT);
+        // Speaks the Evolutions protocol with clients that know it (Oxide, Beta Evolutions). The
+        // Hydra channel is offered through it. Read when the plugin starts.
+        generateConfigOption("evolutions.enabled", true);
+        // The protocol's privileges every player has; the rest are given by their permission
+        // nodes, such as evolutions.client.fullbright.
+        generateConfigOption("evolutions.everyone", java.util.Collections.singletonList("PLAYER_LIST"));
         // Which emotes are passed on to other players: "all", or "allowlist" for only the clips
         // whose fingerprint is listed below (and Oxide's own, with allow-builtin). A clip's
         // fingerprint is SHA-256 of its JSON; /hydranet emotes recent shows the last ones played,
